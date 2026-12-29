@@ -43,7 +43,7 @@ func CheckVersion(v string) error {
 	for i := range want {
 		if got[i] != want[i] {
 			if got[i] < want[i] {
-				return fmt.Errorf("capataz needs crisol %s or later", MinVersion)
+				return fmt.Errorf("cedalion needs crisol %s or later", MinVersion)
 			}
 			return nil
 		}
@@ -73,14 +73,14 @@ func Doctor() (string, error) {
 	return strings.TrimSpace(string(out)), explain("doctor", nil, err)
 }
 
-func output(command string) (string, error) {
-	out, err := exec.Command("crisol", command).Output()
+func output(args ...string) (string, error) {
+	out, err := exec.Command("crisol", args...).Output()
 	var exit *exec.ExitError
 	var stderr []byte
 	if errors.As(err, &exit) {
 		stderr = exit.Stderr
 	}
-	return strings.TrimSpace(string(out)), explain(command, stderr, err)
+	return strings.TrimSpace(string(out)), explain(args[0], stderr, err)
 }
 
 func explain(command string, stderr []byte, err error) error {
@@ -94,4 +94,40 @@ func explain(command string, stderr []byte, err error) error {
 	default:
 		return fmt.Errorf("crisol %s: %w", command, err)
 	}
+}
+
+// ACP returns a command that serves an agent over ACP, in the sandbox for
+// folder. It creates the sandbox if there is none.
+func ACP(agent, folder string) *exec.Cmd {
+	return exec.Command("crisol", "acp", agent, "--project", folder)
+}
+
+// Stop stops the agent's sandbox for folder, if it is running. That ends every
+// process inside, so nothing there can change the folder afterwards.
+func Stop(agent, folder string) error {
+	list, err := output("ls")
+	if err != nil {
+		return err
+	}
+	if !running(list, agent, folder) {
+		return nil
+	}
+	_, err = output("stop", agent, folder)
+	return err
+}
+
+// running reads the table that crisol ls prints: agent, status, folder, name.
+func running(list, agent, folder string) bool {
+	for line := range strings.Lines(list) {
+		var cells []string
+		for c := range strings.SplitSeq(line, "   ") {
+			if c = strings.TrimSpace(c); c != "" {
+				cells = append(cells, c)
+			}
+		}
+		if len(cells) == 4 && cells[0] == agent && cells[2] == folder {
+			return cells[1] != "stopped"
+		}
+	}
+	return false
 }

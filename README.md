@@ -1,14 +1,91 @@
-# capataz
+# cedalion
 
-[![CI](https://github.com/chispero-labs/capataz/actions/workflows/ci.yml/badge.svg)](https://github.com/chispero-labs/capataz/actions/workflows/ci.yml)
+[![CI](https://github.com/chispero-labs/cedalion/actions/workflows/ci.yml/badge.svg)](https://github.com/chispero-labs/cedalion/actions/workflows/ci.yml)
 
 Direct a crew of coding agents, using the subscriptions you already pay for and
 local models.
 
-A *capataz* is a foreman: it hands out the work and checks the result.
+In Greek myth, Cedalion was a servant at the forge of Hephaestus. He sat on the
+shoulders of the blind giant Orion and told him where to go. The agents are the
+giants here: strong, but they need someone to point the way.
 
-> Not usable yet. `capataz workers` lists the agents that crisol offers, and
-> `capataz doctor` checks your setup, but capataz cannot hand out work.
+> Early development, with no release yet. One worker can do one task at a time,
+> started by hand.
+
+## Use
+
+Needs Git and [crisol](https://github.com/chispero-labs/crisol) 0.1.1 or later.
+
+```sh
+cedalion doctor
+cedalion workers
+cd ~/code/app
+cedalion
+```
+
+Type a task and watch the worker: what it says, the commands it runs with their
+output, and its edits. The next task continues from the last result, without the
+worker's memory of the conversation; type `/new` to start from your last commit.
+Cedalion and his giant, in the corner, show how it is going.
+
+Type `/` for a menu of commands:
+
+| Command | |
+|---|---|
+| `/connections` | allow or refuse connections that a sandbox was denied |
+| `/sandboxes` | all sbx sandboxes, also those you made with crisol or sbx: stop, delete, sign in |
+| `/worker` | choose who does the next task |
+| `/details` | show all output and changes, or only the first lines |
+| `/login` | sign the worker in |
+| `/stop` | stop the worker and save what it has done; Esc does the same |
+
+When the worker's sandbox is refused a connection, cedalion asks you at once.
+Allowing it applies to that sandbox and address only, and the worker has to try
+again.
+
+To start with a task, or to use cedalion in a script:
+
+```sh
+cedalion run claude "Add a --json option to the list command"
+cedalion run --plain claude "Add a --json option to the list command"
+```
+
+The worker gets a clone of your last commit in a crisol sandbox, where it can do
+anything without asking. When it ends, cedalion saves its files as one commit on a
+new branch, such as `cedalion/add-a-json-option-3f9a1c`. Your own files and
+current branch do not change. Review the branch before you run its code.
+
+- Uncommitted changes, submodules and Git LFS files are not copied. Files that
+  Git ignores are not brought back; cedalion names them.
+- If cedalion is killed, the next task first saves the unfinished work as a
+  `cedalion/recovered-...` branch. Nothing is deleted before it is saved.
+- After 30 minutes, cedalion stops the worker and saves what it has done. Change
+  this with `cedalion run --timeout 1h`.
+- Each project and worker has one sandbox, used again for the next task, so you
+  sign in once. If a worker is not signed in, cedalion shows the command to run.
+- Sandboxes may lack your project's tools, such as Go. If a worker waits for a
+  download, look for it in `/connections`.
+- The clones, and a log of each worker's last task, are in
+  `~/.local/state/cedalion`.
+
+## Without a sandbox
+
+`cedalion --no-sandbox`, `cedalion run --no-sandbox ...` or `/nosandbox` runs the
+worker directly on your computer, without crisol. **This is dangerous.** The
+worker runs as you, so it can:
+
+- read, change and delete any of your files, not only its copy of the project
+- use your logins, such as SSH and cloud keys, GitHub and your browser
+- send what it reads anywhere on the internet
+
+A mistake is enough, or instructions hidden in a file or web page that it reads.
+The full screen explains this and asks you first, shows you each request for
+permission, and stays marked `NO SANDBOX`. With `--plain`, every request is
+refused. But the agent and its settings decide what it asks about, so do not rely
+on that as protection.
+
+The agent must be installed on your computer. Claude also needs its adapter:
+`npm install -g @agentclientprotocol/claude-agent-acp`.
 
 ## Plan
 
@@ -24,12 +101,12 @@ See [the plan](docs/plan.md) for the design, milestones and release cycle.
 ## Build
 
 ```sh
-go install ./cmd/capataz
+go install ./cmd/cedalion
 ```
 
 ## Release
 
-Push a tag, such as `git tag -a v0.1.0 -m "capataz v0.1.0" && git push origin v0.1.0`.
+Push a tag, such as `git tag -a v0.1.0 -m "cedalion v0.1.0" && git push origin v0.1.0`.
 The workflow publishes the release and updates `chispero-labs/homebrew-tap`, using
 the secret `HOMEBREW_TAP_TOKEN`: a fine-grained token with *Contents: write* on the
 tap only. Pre-releases, such as `v0.1.0-rc.1`, are not sent to the tap.

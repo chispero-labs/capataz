@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures how long crisol takes to prepare a worker in a fresh clone, to decide
-# whether capataz should reuse clones (see docs/plan.md).
+# whether cedalion should reuse clones (see docs/plan.md).
 #
 # Usage: scripts/measure-crisol.sh [agent] [repository folder]
 #
@@ -12,7 +12,7 @@ agent=${1:-claude}
 repo=$(git -C "${2:-.}" rev-parse --show-toplevel)
 command -v crisol >/dev/null || { echo "crisol is not installed" >&2; exit 1; }
 
-state=${XDG_STATE_HOME:-$HOME/.local/state}/capataz
+state=${XDG_STATE_HOME:-$HOME/.local/state}/cedalion
 mkdir -p "$state"
 work=$(mktemp -d "$state/measure.XXXXXX")
 log=$work/log
@@ -48,7 +48,7 @@ measure() { # label, command...
   printf '%-44s %4ds\n' "$label" "$((SECONDS - start))"
 }
 
-# Starts the worker as capataz will, and waits for its first ACP reply.
+# Starts the worker as cedalion will, and waits for its first ACP reply.
 acp_reply() {
   local dir=$1 waited=0
   mkfifo "$work/in"

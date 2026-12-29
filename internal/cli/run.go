@@ -1,0 +1,125 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/charmbracelet/x/term"
+
+	"github.com/chispero-labs/cedalion/internal/crisol"
+	"github.com/chispero-labs/cedalion/internal/site"
+	"github.com/chispero-labs/cedalion/internal/task"
+	"github.com/chispero-labs/cedalion/internal/ui"
+)
+
+const (
+	runUsage       = `usage: cedalion run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"`
+	defaultTimeout = 30 * time.Minute
+)
+
+// runTask gives one task to one worker, on a full screen if there is a
+// terminal. In plain text, progress goes to stderr and the result to stdout.
+func runTask(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	timeout := flags.Duration("timeout", defaultTimeout, "")
+	plain := flags.Bool("plain", false, "")
+	noSandbox := flags.Bool("no-sandbox", false, "")
+	if err := flags.Parse(args); err != nil {
+		return usageError(runUsage)
+	}
+	r := task.Request{Dir: ".", Worker: flags.Arg(0), Task: strings.TrimSpace(flags.Arg(1)), Timeout: *timeout, NoSandbox: *noSandbox}
+	if flags.NArg() != 2 || r.Task == "" || r.Timeout <= 0 {
+		return usageError(runUsage)
+	}
+	names, err := workers(r.NoSandbox)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(names, r.Worker) {
+		return usageError(fmt.Sprintf("unknown worker %q; choose from %s", r.Worker, strings.Join(names, ", ")))
+	}
+	if !*plain && interactive(stdout) {
+		return show(r, names, stdout)
+	}
+
+	if r.NoSandbox {
+		fmt.Fprintf(stderr, "%s\nNobody can answer in plain text, so every question gets a no.\n\n", task.Risks)
+	}
+	ctx, interrupt := context.WithCancelCause(context.Background())
+	defer interrupt(nil)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case <-signals:
+			signal.Stop(signals) // a second Ctrl-C ends cedalion at once
+			interrupt(errors.New("interrupted"))
+		case <-ctx.Done():
+		}
+	}()
+	result, err := task.Run(ctx, r, ui.Plain(stderr))
+	if result != nil {
+		if result.Branch == "" {
+			fmt.Fprintln(stdout, "No changes.")
+		} else {
+			printResult(stdout, *result)
+		}
+	}
+	return err
+}
+
+// open starts the full screen without a task.
+func open(noSandbox bool, stdout io.Writer) error {
+	names, err := workers(noSandbox)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return errors.New("crisol has no agents")
+	}
+	return show(task.Request{Dir: ".", Timeout: defaultTimeout, NoSandbox: noSandbox}, names, stdout)
+}
+
+// workers lists the agents that can work. Without a sandbox, crisol does not
+// need to be installed.
+func workers(noSandbox bool) ([]string, error) {
+	if noSandbox {
+		return task.LocalWorkers(), nil
+	}
+	return crisol.Agents()
+}
+
+func show(r task.Request, workers []string, stdout io.Writer) error {
+	dir, err := filepath.Abs(r.Dir)
+	if err != nil {
+		return err
+	}
+	outcome, err := ui.Show(ui.Options{Project: filepath.Base(dir), Workers: workers, Request: r, Run: task.Run,
+		Site: site.Site{Workers: workers}, Folder: task.FolderFor})
+	// The screen is gone, so repeat what the user needs afterwards.
+	for _, result := range outcome.Results {
+		printResult(stdout, result)
+	}
+	return errors.Join(outcome.Err, err)
+}
+
+func printResult(out io.Writer, r task.Result) {
+	fmt.Fprintf(out, "%s\n\nBranch: %s\nReview: git diff HEAD...%[2]s\n", r.Summary, r.Branch)
+}
+
+func interactive(stdout io.Writer) bool {
+	f, ok := stdout.(*os.File)
+	return ok && term.IsTerminal(f.Fd()) && term.IsTerminal(os.Stdin.Fd())
+}

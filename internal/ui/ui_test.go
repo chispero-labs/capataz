@@ -1,0 +1,368 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/chispero-labs/cedalion/internal/site"
+	"github.com/chispero-labs/cedalion/internal/task"
+	"github.com/chispero-labs/cedalion/internal/worker"
+)
+
+// screen drives the model without a terminal.
+type screen struct {
+	t *testing.T
+	*model
+}
+
+func newScreen(t *testing.T, run func(context.Context, task.Request, func(any)) (*task.Result, error)) *screen {
+	s := &screen{t, newModel(Options{Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{}})}
+	s.Init()
+	s.loading = false // its command does not run here
+	s.Update(tea.WindowSizeMsg{Width: 80, Height: 44})
+	return s
+}
+
+func (s *screen) press(code rune, mod tea.KeyMod) tea.Cmd {
+	_, cmd := s.Update(tea.KeyPressMsg{Code: code, Mod: mod})
+	return cmd
+}
+
+func (s *screen) typeText(text string) {
+	for _, r := range text {
+		s.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+// submit types text and enter, and runs what follows, except tasks.
+func (s *screen) submit(text string) {
+	s.typeText(text)
+	s.do(tea.KeyEnter)
+}
+
+func (s *screen) do(key rune) {
+	if cmd := s.press(key, 0); cmd != nil && !s.running {
+		s.Update(cmd())
+	}
+}
+
+// wait lets the pause pass in which a new dialog ignores keys.
+func (s *screen) wait() { s.dialog().quiet = time.Time{} }
+
+func (s *screen) finishTask() {
+	for s.running {
+		s.Update(s.listen()())
+	}
+}
+
+func (s *screen) shows(want ...string) {
+	s.t.Helper()
+	got := ansi.Strip(s.View().Content)
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			s.t.Errorf("the screen does not show %q:\n%s", w, got)
+		}
+	}
+	if h := strings.Count(got, "\n") + 1; h != s.height {
+		s.t.Errorf("the screen has %d lines, want %d", h, s.height)
+	}
+	for l := range strings.Lines(got) {
+		if w := ansi.StringWidth(strings.TrimRight(l, "\n")); w > s.width {
+			s.t.Errorf("a line is %d wide: %q", w, l)
+		}
+	}
+}
+
+func TestConversation(t *testing.T) {
+	var requests []task.Request
+	s := newScreen(t, func(_ context.Context, r task.Request, emit func(any)) (*task.Result, error) {
+		requests = append(requests, r)
+		emit(task.Phase("Starting claude"))
+		emit(worker.Log("noise"))
+		emit(worker.Text{Text: "I will **add** "})
+		emit(worker.Text{Text: "`main.go`"})
+		emit(worker.Plan{{Text: "write", Done: true}, {Text: "test", Active: true}})
+		emit(worker.Tool{ID: "1", Title: "Terminal"})
+		emit(worker.Tool{ID: "1", Command: "go test", Output: strings.Repeat("ok\n", 20), Known: true, Done: true})
+		emit(worker.Tool{ID: "2", Title: "Edit main.go", Done: true,
+			Diffs: []worker.Diff{{Path: "main.go", Old: "a\nold\nb\n", New: "a\nnew\nb\n"}}})
+		return &task.Result{Task: r.Task, Branch: fmt.Sprintf("cedalion/%d", len(requests)), Summary: "main.go | 2 +-"}, nil
+	})
+	s.shows("I guide the giants", "app", "claude")
+	s.submit("/worker")
+	s.do(tea.KeyDown)
+	s.do(tea.KeyEnter)
+	s.submit("do it")
+	s.finishTask()
+	s.shows("› do it", "I will add main.go", "✓ write", "▸ test", "● $ go test", "… 14 more lines",
+		"main.go  +1 -1", "- old", "+ new", "✓ Done", "git diff HEAD...cedalion/1", "continues cedalion/1")
+	if got := ansi.Strip(s.View().Content); strings.Contains(got, "Terminal") || strings.Contains(got, "noise") {
+		t.Errorf("the screen shows old or technical details:\n%s", got)
+	}
+	s.submit("/details")
+	if got := s.view.GetContent(); strings.Contains(got, "more lines") {
+		t.Error("/details does not show everything")
+	}
+
+	s.submit("more")
+	s.finishTask()
+	s.submit("/new")
+	s.submit("other")
+	s.finishTask()
+	if len(requests) != 3 {
+		t.Fatalf("%d requests", len(requests))
+	}
+	if r := requests[0]; r.Worker != "kiro" || r.Task != "do it" || r.Previous != nil {
+		t.Errorf("first request = %+v", r)
+	}
+	if p := requests[1].Previous; p == nil || p.Branch != "cedalion/1" {
+		t.Errorf("a follow-up continues from %+v", p)
+	}
+	if p := requests[2].Previous; p != nil {
+		t.Errorf("after /new, the task continues from %+v", p)
+	}
+	if n := len(s.outcome.Results); n != 3 {
+		t.Errorf("%d results", n)
+	}
+}
+
+func TestStop(t *testing.T) {
+	s := newScreen(t, func(ctx context.Context, _ task.Request, _ func(any)) (*task.Result, error) {
+		<-ctx.Done()
+		return &task.Result{Branch: "cedalion/x"}, context.Cause(ctx)
+	})
+	s.submit("wait")
+	s.press('c', tea.ModCtrl) // stops the task, not cedalion
+	s.shows("Stopping", "saving what is done so far")
+	s.finishTask()
+	s.shows("Unfinished work saved", "✗ stopped by you")
+	if !errors.Is(s.outcome.Err, errStopped) {
+		t.Errorf("err = %v", s.outcome.Err)
+	}
+	if cmd := s.press('c', tea.ModCtrl); cmd == nil {
+		t.Error("ctrl+c does not close cedalion when idle")
+	}
+}
+
+type fakeSite struct{ calls []string }
+
+func (f *fakeSite) Load() (site.State, error) {
+	return site.State{
+		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks",
+			Options: []site.Option{{ID: "allow", Label: "Allow"}, {ID: "dismiss", Label: "Dismiss"}}}},
+		Sandboxes: []site.Sandbox{
+			{Name: "crisol-claude-app-1", Agent: "claude", Status: "running", Folder: "/s/cedalion/projects/1/claude/files/app", Crisol: true},
+			{Name: "mine", Agent: "shell", Status: "stopped", Folder: "/x"}},
+	}, nil
+}
+func (f *fakeSite) Stop(name string) error           { f.calls = append(f.calls, "stop "+name); return nil }
+func (f *fakeSite) Remove(name string) error         { f.calls = append(f.calls, "rm "+name); return nil }
+func (f *fakeSite) Answer(id, o string) error        { f.calls = append(f.calls, id+" "+o); return nil }
+func (f *fakeSite) Login(a, folder string) *exec.Cmd { return exec.Command("true") }
+
+func TestCommandMenu(t *testing.T) {
+	s := newScreen(t, nil)
+	s.typeText("/")
+	s.shows("❯ /connections", "/sandboxes", "/worker", "/quit")
+	s.typeText("no")
+	s.shows("❯ /nosandbox")
+	s.do(tea.KeyEscape)
+	s.typeText("/s")
+	s.do(tea.KeyDown)
+	s.do(tea.KeyTab)
+	if got := s.input.Value(); got != "/stop" {
+		t.Errorf("tab completed to %q", got)
+	}
+	s.do(tea.KeyEscape)
+	s.submit("/nothing")
+	s.shows("I don't know /nothing")
+	s.submit("/worker kiro")
+	if s.request.Worker != "kiro" {
+		t.Error("/worker kiro did not choose kiro")
+	}
+	s.running = true
+	s.submit("/new")
+	s.shows("/new has to wait until the task ends")
+}
+
+func TestSections(t *testing.T) {
+	s := newScreen(t, nil)
+	s.submit("/connections")
+	s.shows("Blocked connections", "❯ 1. go.dev:443  asked by crisol-claude-app-1")
+	s.do(tea.KeyEnter)
+	s.shows("Allow a connection to go.dev:443?", "why it asks", "❯ 1. Allow", "2. Dismiss", "3. Decide later")
+	s.do(tea.KeyEnter)
+	s.shows("✓ Allow: go.dev:443")
+	s.do(tea.KeyEscape)
+
+	s.submit("/sandboxes")
+	s.shows("claude     ● running", "app (worker's copy)", "shell      ○ stopped")
+	s.do(tea.KeyEnter)
+	s.shows("Stop ", "Sign in", "Delete…")
+	s.do('1')
+	s.do(tea.KeyDown)
+	s.do(tea.KeyEnter)
+	s.do('1') // delete
+	s.shows("Delete mine?", "❯ 1. No, keep it")
+	s.do(tea.KeyEnter)
+	s.do('1')
+	s.do('2')
+	want := "n:1 allow, stop crisol-claude-app-1, rm mine"
+	if got := strings.Join(s.opts.Site.(*fakeSite).calls, ", "); got != want {
+		t.Errorf("calls = %s, want %s", got, want)
+	}
+
+	// The sandbox of a running task is protected.
+	s.running, s.folder = true, "/s/cedalion/projects/1/claude/files/app"
+	s.do(tea.KeyUp)
+	s.do(tea.KeyEnter)
+	s.shows("A worker is using it now", "❯ 1. Back")
+}
+
+func TestBlockedConnectionAsks(t *testing.T) {
+	s := newScreen(t, nil)
+	state, _ := s.opts.Site.Load()
+	s.running, s.folder = true, "/s/cedalion/projects/1/claude/files/app"
+	s.typeText("I am typing")
+	s.Update(siteMsg{state: state})
+	if s.dialog() != nil {
+		t.Fatal("a dialog opened while the user was typing")
+	}
+	s.shows("! 1 connection blocked: type /connections")
+	s.input.Reset()
+	s.Update(siteMsg{state: state})
+	s.shows("Allow a connection to go.dev:443?")
+	s.press(tea.KeyEnter, 0) // too soon
+	if s.dialog() == nil {
+		t.Fatal("answered by accident")
+	}
+	s.wait()
+	s.press('3', 0) // later
+	s.Update(siteMsg{state: state})
+	if s.dialog() != nil {
+		t.Error("asked twice")
+	}
+}
+
+func TestListsKeepTheSelection(t *testing.T) {
+	s := newScreen(t, nil)
+	approval := func(id string) site.Approval { return site.Approval{ID: id, Title: id} }
+	load := func(a ...site.Approval) { s.Update(siteMsg{state: site.State{Approvals: a}}) }
+	load(approval("good"))
+	s.press(0, 0)
+	s.connections()
+	load(approval("evil"), approval("good"))
+	if d := s.dialog(); d.choices[d.row].id != "good" {
+		t.Error("the selection moved to another connection")
+	}
+	load(approval("evil"))
+	s.press(tea.KeyEnter, 0)
+	if len(s.dialogs) != 1 {
+		t.Error("a key acted on a row that had just appeared")
+	}
+}
+
+func TestNoSandbox(t *testing.T) {
+	var answers []string
+	s := newScreen(t, func(ctx context.Context, r task.Request, emit func(any)) (*task.Result, error) {
+		if !r.NoSandbox {
+			return nil, errors.New("in a sandbox")
+		}
+		answers = append(answers, r.Ask(ctx, worker.Question{
+			Tool:    worker.Tool{Command: "echo " + strings.Repeat("x", 100) + "; rm -rf ~"},
+			Options: []worker.Option{{ID: "yes", Label: "Allow"}, {ID: "no", Label: "Reject"}}}))
+		return nil, nil
+	})
+	s.submit("/nosandbox")
+	s.shows("use your logins", "❯ 1. No, keep the sandbox")
+	s.wait()
+	s.do(tea.KeyEnter)
+	if s.request.NoSandbox {
+		t.Fatal("the first choice accepts the risks")
+	}
+	s.submit("/nosandbox")
+	s.wait()
+	s.do('2')
+	s.shows("NO SANDBOX")
+	for _, how := range []string{"allow", "refuse", "stop"} {
+		s.submit("go")
+		for s.question == nil {
+			s.Update(s.listen()())
+		}
+		s.shows("the worker wants to do this", "; rm -rf ~", "❯ 1. Allow", "2. Reject")
+		s.press(tea.KeyEnter, 0) // too soon: perhaps the user was typing
+		if s.question == nil {
+			t.Fatal("answered by accident")
+		}
+		s.wait()
+		switch how {
+		case "allow":
+			s.press(tea.KeyEnter, 0)
+		case "refuse":
+			s.press(tea.KeyEscape, 0)
+		case "stop":
+			s.press('c', tea.ModCtrl)
+		}
+		s.finishTask()
+	}
+	if got := strings.Join(answers, ","); got != "yes,," {
+		t.Errorf("answers = %q", got)
+	}
+}
+
+func TestMascotKeepsItsSize(t *testing.T) {
+	for m, frames := range drawings {
+		for i := range len(frames) * pace[m] {
+			lines := strings.Split(ansi.Strip(drawMascot(m, i)), "\n")
+			if len(lines) != mascotHeight {
+				t.Errorf("mood %d, frame %d has %d lines", m, i, len(lines))
+			}
+			for _, l := range lines {
+				if w := ansi.StringWidth(l); w != mascotWidth {
+					t.Errorf("mood %d, frame %d: %q is %d wide", m, i, l, w)
+				}
+			}
+		}
+		if len(sayings[m]) == 0 {
+			t.Errorf("mood %d has nothing to say", m)
+		}
+	}
+}
+
+func TestSmallWindow(t *testing.T) {
+	s := newScreen(t, func(_ context.Context, _ task.Request, emit func(any)) (*task.Result, error) {
+		emit(worker.Tool{ID: "1", Command: strings.Repeat("long ", 40), Output: "\t" + strings.Repeat("日本", 60), Done: true})
+		return nil, errors.New(strings.Repeat("a long error ", 20))
+	})
+	s.submit("x")
+	s.finishTask()
+	s.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
+	s.shows("a long error")
+}
+
+func TestDiffLines(t *testing.T) {
+	tests := []struct{ name, old, new, want string }{
+		{"new file", "", "a\nb\n", "+a +b"},
+		{"deleted text", "a\n", "", "-a"},
+		{"same", "a\nb", "a\nb", ""},
+		{"change", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\n2\n3\n4\nx\n6\n7\n8\n9\n", " 3  4 -5 +x  6  7"},
+		{"two changes", "a\n1\n2\n3\n4\n5\n6\nb\n", "A\n1\n2\n3\n4\n5\n6\nB\n", "-a +A  1  2 @  5  6 -b +B"},
+	}
+	for _, tt := range tests {
+		var got []string
+		for _, l := range diffLines(tt.old, tt.new) {
+			got = append(got, string(l.op)+l.text)
+		}
+		if s := strings.Join(got, " "); s != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, s, tt.want)
+		}
+	}
+}

@@ -18,3 +18,23 @@ func TestCheckVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestRunning(t *testing.T) {
+	const list = `AGENT    STATUS    PROJECT         SANDBOX
+claude   running   /work/my app    crisol-claude-my-app-1
+kiro     stopped   /work/my app    crisol-kiro-my-app-2
+claude   running   /work/my app2   crisol-claude-my-app2-3`
+	for _, tt := range []struct {
+		agent, folder string
+		want          bool
+	}{
+		{"claude", "/work/my app", true},
+		{"kiro", "/work/my app", false},
+		{"kiro", "/work/my app2", false},
+		{"claude", "/work", false},
+	} {
+		if got := running(list, tt.agent, tt.folder); got != tt.want {
+			t.Errorf("running(%s, %s) = %v, want %v", tt.agent, tt.folder, got, tt.want)
+		}
+	}
+}
