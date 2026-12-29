@@ -29,7 +29,7 @@ you ── lead agent (your own Claude Code, or another MCP client)
 - **Checks run in the worker's sandbox.** Tests written by a worker are
   untrusted code.
 
-Libraries to evaluate: `github.com/coder/acp-go-sdk`,
+capataz uses `github.com/coder/acp-go-sdk`, and Bubble Tea for the screen. To evaluate later:
 `github.com/modelcontextprotocol/go-sdk` and `github.com/BurntSushi/toml`.
 
 ## Milestones
@@ -39,6 +39,8 @@ Libraries to evaluate: `github.com/coder/acp-go-sdk`,
 - `capataz workers` lists the agents crisol offers.
 - `capataz run <worker> "<task>"` runs one task in a separate clone, streams
   progress, and ends with the branch and a summary of the changes.
+- `capataz` opens a full screen that shows the worker's text, commands, output
+  and edits as they happen. Later tasks continue from the last result.
 - `capataz doctor` checks Git, crisol and its version.
 - Ctrl-C and a time limit stop the worker cleanly.
 
@@ -89,11 +91,20 @@ notarized, and at least two people other than the author use it.
    agent when another program starts it. If not, that worker needs an API key, and
    the README must say so. Claude is covered [below](#claude-subscriptions); the
    others are still to check.
-2. **Clones in crisol.** crisol makes one sandbox per agent and folder, and the
-   first start is slow. Measure it, then decide whether to reuse one clone per
-   project and worker. Some agents also need a new login in every sandbox.
-3. **Permission requests.** Decide what capataz answers when a worker asks over
-   ACP. Proposal: allow inside a crisol sandbox, refuse outside one.
+2. **Refilling a folder.** Confirm with the real crisol that a sandbox sees the
+   new files after capataz refills its folder.
+
+### Decided
+
+- **One folder and sandbox per project and worker**, refilled for every task. A
+  new sandbox takes only about 5 seconds (measured on 2026-12-29 with crisol
+  0.1.2 and the image already downloaded), but most workers would need a new
+  login in each one.
+- **The sandbox is stopped before capataz fills or reads the folder**, so that
+  nothing left running inside can change it meanwhile.
+- **Git never reads the worker's repository on your computer**, because its
+  settings can run commands. capataz compares the files with its own repository.
+- **Permission requests are allowed**, because every worker runs in a sandbox.
 
 ### Claude subscriptions
 

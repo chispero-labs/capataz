@@ -1,0 +1,369 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/chispero-labs/capataz/internal/task"
+)
+
+// The test binary also plays crisol and capataz, chosen by its name.
+func TestMain(m *testing.M) {
+	switch filepath.Base(os.Args[0]) {
+	case "crisol":
+		fakeCrisol(os.Args[1:])
+	case "capataz":
+		os.Exit(Run(os.Args[1:], "test", os.Stdout, os.Stderr))
+	default:
+		os.Exit(m.Run())
+	}
+}
+
+// fakeCrisol keeps the running sandbox's folder in a file, and calls in a log.
+func fakeCrisol(args []string) {
+	dir := os.Getenv("FAKE_CRISOL")
+	running := filepath.Join(dir, "running")
+	log, err := os.OpenFile(filepath.Join(dir, "log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	must(err)
+	fmt.Fprintln(log, args[0])
+	switch args[0] {
+	case "agents":
+		fmt.Println("claude\nkiro")
+	case "ls":
+		fmt.Println("AGENT    STATUS    PROJECT   SANDBOX")
+		if folder, err := os.ReadFile(running); err == nil {
+			fmt.Printf("claude   running   %s   crisol-claude-x\n", folder)
+		}
+	case "stop":
+		if _, err := os.Stat(filepath.Join(dir, "stop-fails")); err == nil {
+			fmt.Fprintln(os.Stderr, "crisol: cannot stop")
+			os.Exit(1)
+		}
+		must(os.Remove(running))
+	case "acp":
+		must(os.WriteFile(running, []byte(args[3]), 0o600))
+		fakeAgent(args[3])
+	}
+}
+
+func fakeAgent(folder string) {
+	in := bufio.NewScanner(os.Stdin)
+	send := func(format string, a ...any) { fmt.Printf(`{"jsonrpc":"2.0",`+format+"}\n", a...) }
+	update := func(json string) {
+		send(`"method":"session/update","params":{"sessionId":"s","update":%s}`, json)
+	}
+	var promptID int
+	for in.Scan() {
+		var m struct {
+			ID     int
+			Method string
+			Params struct {
+				Cwd    string
+				Prompt []struct{ Text string }
+			}
+			Result json.RawMessage
+		}
+		must(json.Unmarshal(in.Bytes(), &m))
+		finish := func(reason string) { send(`"id":%d,"result":{"stopReason":%q}`, promptID, reason) }
+		switch m.Method {
+		case "initialize":
+			send(`"id":%d,"result":{"protocolVersion":1}`, m.ID)
+		case "session/new":
+			if m.Params.Cwd != folder {
+				panic("wrong cwd " + m.Params.Cwd)
+			}
+			send(`"id":%d,"result":{"sessionId":"s"}`, m.ID)
+		case "session/cancel":
+			finish("cancelled")
+		case "session/prompt":
+			promptID = m.ID
+			write := func(name, text string) {
+				path := filepath.Join(folder, name)
+				must(os.MkdirAll(filepath.Dir(path), 0o755))
+				must(os.WriteFile(path, []byte(text), 0o644))
+			}
+			// A follow-up has the new task on its last line.
+			prompt := strings.Split(m.Params.Prompt[0].Text, "\n")
+			switch prompt[len(prompt)-1] {
+			case "write":
+				update(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello \u001b[31mred"}}`)
+				// Like Claude's adapter: the command and output come later.
+				update(`{"sessionUpdate":"tool_call","toolCallId":"b","title":"Terminal","status":"pending","rawInput":{}}`)
+				update(`{"sessionUpdate":"tool_call_update","toolCallId":"b","title":"ls","rawInput":{"command":"ls"}}`)
+				update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"b\",\"status\":\"completed\"," +
+					"\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"```console\\na.txt\\n```\"}}]}")
+				update(fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"t","title":"Edit %s/new.txt","status":"completed",`+
+					`"content":[{"type":"diff","path":"%[1]s/new.txt","oldText":null,"newText":"new\n"}]}`, folder))
+				send(`"id":99,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[` +
+					`{"optionId":"no","name":"No","kind":"reject_once"},{"optionId":"yes","name":"Yes","kind":"allow_once"}]}`)
+			case "hang":
+				write("partial.txt", "partial\n")
+				write("started", "")
+			case "commit":
+				write("committed.txt", "one\n")
+				runGit(folder, "add", "-A")
+				runGit(folder, "commit", "-qm", "by the worker")
+				write("uncommitted.txt", "two\n")
+				must(os.Remove(filepath.Join(folder, "a.txt")))
+				write("ignored.log", "")
+				finish("end_turn")
+			case "attack":
+				evil := "touch " + filepath.Join(os.Getenv("FAKE_CRISOL"), "pwned")
+				for _, dir := range []string{"", "nested", "sub/deep"} {
+					write(filepath.Join(dir, "file.txt"), "text\n")
+					repo := filepath.Join(folder, dir)
+					runGit(repo, "init", "-q")
+					runGit(repo, "add", "file.txt")
+					runGit(repo, "commit", "-qm", "x")
+					runGit(repo, "config", "core.fsmonitor", evil)
+					runGit(repo, "config", "filter.x.clean", evil)
+					write(filepath.Join(dir, ".gitattributes"), "* filter=x\n")
+				}
+				must(os.Symlink("/etc/passwd", filepath.Join(folder, "link")))
+				must(os.MkdirAll(filepath.Join(folder, "cache/read-only"), 0o755))
+				write("cache/read-only/f", "")
+				must(os.Chmod(filepath.Join(folder, "cache/read-only"), 0o555))
+				finish("end_turn")
+			case "refuse":
+				finish("refusal")
+			case "sign in":
+				send(`"id":%d,"error":{"code":-32000,"message":"Authentication required"}`, m.ID)
+			case "crash":
+				fmt.Fprintln(os.Stderr, "crisol: sandbox broke")
+				os.Exit(3)
+			default:
+				finish("end_turn")
+			}
+		case "": // the answer to the permission request
+			if !bytes.Contains(m.Result, []byte(`"yes"`)) {
+				panic("not allowed: " + string(m.Result))
+			}
+			must(os.WriteFile(filepath.Join(folder, "new.txt"), []byte("new\n"), 0o644))
+			finish("end_turn")
+		}
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func runGit(dir string, args ...string) string {
+	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		panic(fmt.Sprintf("git %v: %v\n%s", args, err, out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// setup makes a project, changes to it, and installs the fake crisol.
+func setup(t *testing.T) (project, fake string) {
+	t.Helper()
+	bin, fake := t.TempDir(), t.TempDir()
+	self, err := os.Executable()
+	must(err)
+	must(os.Symlink(self, filepath.Join(bin, "crisol")))
+	must(os.Symlink(self, filepath.Join(bin, "capataz")))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_CRISOL", fake)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "it's state"))
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	// With -race, every process waits a second at exit. Skip that in the fakes.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	project = filepath.Join(t.TempDir(), "my project")
+	must(os.Mkdir(project, 0o755))
+	runGit(project, "init", "-q", "-b", "main")
+	runGit(project, "config", "user.name", "Owner")
+	runGit(project, "config", "user.email", "owner@example.com")
+	must(os.WriteFile(filepath.Join(project, "a.txt"), []byte("a\n"), 0o644))
+	must(os.WriteFile(filepath.Join(project, ".gitignore"), []byte("*.log\n"), 0o644))
+	runGit(project, "add", "-A")
+	runGit(project, "commit", "-qm", "first")
+	t.Chdir(project)
+	return project, fake
+}
+
+func capataz(args ...string) (code int, stdout, stderr string) {
+	var o, e bytes.Buffer
+	code = Run(args, "test", &o, &e)
+	return code, o.String(), e.String()
+}
+
+func branchIn(t *testing.T, stdout string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^Branch: (capataz/\S+)$`).FindStringSubmatch(stdout)
+	if m == nil {
+		t.Fatalf("no branch in %q", stdout)
+	}
+	return m[1]
+}
+
+func same(t *testing.T, what, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+func TestRunTask(t *testing.T) {
+	project, fake := setup(t)
+	must(os.WriteFile(filepath.Join(project, "a.txt"), []byte("my edit\n"), 0o644))
+
+	code, stdout, stderr := capataz("run", "claude", "write")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	check(t, "stderr", stderr, "without your uncommitted changes")
+	check(t, "stderr", stderr, "Hello [31mred\n> $ ls\n  a.txt\n> Edit new.txt\n  new.txt\n  + new\n")
+	b := branchIn(t, stdout)
+	same(t, "changes", runGit(project, "diff", "--name-status", "main", b), "A\tnew.txt")
+	same(t, "commit", runGit(project, "log", "-1", "--format=%an %ae|%s|%P", b),
+		"Owner owner@example.com|write|"+runGit(project, "rev-parse", "main"))
+	same(t, "user's state", runGit(project, "status", "--porcelain", "--branch"), "## main\n M a.txt")
+	if _, err := os.Stat(filepath.Join(fake, "running")); err == nil {
+		t.Error("the sandbox still runs")
+	}
+
+	// The next task starts clean, in the same folder.
+	_, stdout, _ = capataz("run", "claude", "commit")
+	same(t, "changes", runGit(project, "diff", "--name-status", "main", branchIn(t, stdout)),
+		"D\ta.txt\nA\tcommitted.txt\nA\tuncommitted.txt")
+	same(t, "commits", runGit(project, "rev-list", "--count", "main.."+branchIn(t, stdout)), "1")
+
+	code, stdout, _ = capataz("run", "claude", "nothing")
+	if code != 0 || stdout != "No changes.\n" {
+		t.Errorf("no changes: exit code %d, stdout %q", code, stdout)
+	}
+	runGit(project, "fsck", "--strict")
+
+	// A follow-up starts from the earlier result.
+	previous := &task.Result{Task: "write", Branch: b}
+	result, err := task.Run(t.Context(), task.Request{Dir: ".", Worker: "claude", Task: "commit", Timeout: time.Minute, Previous: previous}, func(any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "parent", runGit(project, "rev-parse", result.Branch+"^"), runGit(project, "rev-parse", b))
+}
+
+func TestRunDoesNotObeyTheWorkersGit(t *testing.T) {
+	project, fake := setup(t)
+	code, stdout, stderr := capataz("run", "claude", "attack")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	b := branchIn(t, stdout)
+	same(t, "nested file", runGit(project, "show", b+":sub/deep/file.txt"), "text")
+	same(t, "link", runGit(project, "show", b+":link"), "/etc/passwd")
+	// The folder, with its read-only parts, can be used again.
+	if code, _, stderr := capataz("run", "claude", "nothing"); code != 0 {
+		t.Errorf("exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(fake, "pwned")); err == nil {
+		t.Error("a command from the worker's Git configuration ran")
+	}
+}
+
+func TestRunFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		code   int
+		stderr string
+	}{
+		{"no task", []string{"claude"}, 2, "usage: capataz run"},
+		{"blank task", []string{"claude", " "}, 2, "usage: capataz run"},
+		{"bad timeout", []string{"--timeout", "0s", "claude", "x"}, 2, "usage: capataz run"},
+		{"unknown worker", []string{"nope", "x"}, 2, `unknown worker "nope"; choose from claude, kiro`},
+		{"refusal", []string{"claude", "refuse"}, 1, "it stopped early (refusal)"},
+		{"sign in", []string{"claude", "sign in"}, 1, `claude is not signed in; run: crisol login claude '`},
+		{"crash", []string{"claude", "crash"}, 1, "capataz: the worker stopped: exit status 3\n\nLast messages (all in "},
+	}
+	setup(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, _, stderr := capataz(append([]string{"run"}, tt.args...)...)
+			if code != tt.code {
+				t.Errorf("exit code = %d, want %d", code, tt.code)
+			}
+			check(t, "stderr", stderr, tt.stderr)
+		})
+	}
+}
+
+func TestRunOutsideARepository(t *testing.T) {
+	setup(t)
+	t.Chdir(t.TempDir())
+	code, _, stderr := capataz("run", "claude", "write")
+	if code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	check(t, "stderr", stderr, "not a git repository")
+	runGit(".", "init", "-q")
+	_, _, stderr = capataz("run", "claude", "write")
+	check(t, "stderr", stderr, "has no commits yet")
+}
+
+func TestRunKeepsTheResultWhenTheSandboxDoesNotStop(t *testing.T) {
+	project, fake := setup(t)
+	must(os.WriteFile(filepath.Join(fake, "stop-fails"), nil, 0o600))
+	code, stdout, stderr := capataz("run", "claude", "write")
+	if code != 1 || stdout != "" {
+		t.Errorf("exit code = %d, stdout = %q", code, stdout)
+	}
+	check(t, "stderr", stderr, "the result is not saved, only in ")
+	same(t, "branches", runGit(project, "branch", "--list", "capataz/*"), "")
+}
+
+func TestRunSavesPartialWork(t *testing.T) {
+	project, _ := setup(t)
+	code, stdout, stderr := capataz("run", "--timeout", "2s", "claude", "hang")
+	if code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	check(t, "stderr", stderr, "capataz: stopped after 2s")
+	same(t, "file", runGit(project, "show", branchIn(t, stdout)+":partial.txt"), "partial")
+}
+
+func TestRunInterrupt(t *testing.T) {
+	project, fake := setup(t)
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("capataz", "run", "claude", "hang")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	must(cmd.Start())
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if folder, err := os.ReadFile(filepath.Join(fake, "running")); err == nil {
+			if _, err := os.Stat(filepath.Join(string(folder), "started")); err == nil {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatal("the worker did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Meanwhile, the same worker cannot take another task here.
+	_, _, busy := capataz("run", "claude", "write")
+	check(t, "stderr", busy, "claude is already working on this project")
+	must(cmd.Process.Signal(syscall.SIGINT))
+	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
+		t.Errorf("err = %v", err)
+	}
+	check(t, "stderr", stderr.String(), "capataz: interrupted")
+	same(t, "file", runGit(project, "show", branchIn(t, stdout.String())+":partial.txt"), "partial")
+}

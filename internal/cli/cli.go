@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -11,15 +12,26 @@ import (
 const usage = `capataz directs a crew of coding agents.
 
 Usage:
+  capataz           open the full screen in this project
+  capataz run [--plain] [--timeout 30m] <worker> "<task>"
+                    give a worker a task; the result is a new branch
   capataz workers   list the agents that can work for you
   capataz doctor    check that everything is ready
   capataz version   print the version
   capataz help      show this help
 `
 
+// usageError is a mistake in how capataz was called.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
 // Run executes a command and returns the process exit code.
 func Run(args []string, version string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
+		if interactive(stdout) {
+			return report(open(stdout), stderr)
+		}
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
@@ -31,23 +43,32 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintln(stdout, "capataz", version)
 		return 0
+	case "run":
+		return report(runTask(args[1:], stdout, stderr), stderr)
 	case "workers":
 		run = workers
 	case "doctor":
 		run = doctor
 	default:
-		fmt.Fprintf(stderr, "capataz: unknown command %q; run capataz help\n", args[0])
-		return 2
+		return report(usageError(fmt.Sprintf("unknown command %q; run capataz help", args[0])), stderr)
 	}
 	if len(args) > 1 {
-		fmt.Fprintf(stderr, "capataz: unexpected argument %q\n", args[1])
+		return report(usageError(fmt.Sprintf("unexpected argument %q", args[1])), stderr)
+	}
+	return report(run(stdout), stderr)
+}
+
+// report prints err and returns the exit code for it.
+func report(err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintln(stderr, "capataz:", err)
+	var usage usageError
+	if errors.As(err, &usage) {
 		return 2
 	}
-	if err := run(stdout); err != nil {
-		fmt.Fprintln(stderr, "capataz:", err)
-		return 1
-	}
-	return 0
+	return 1
 }
 
 func workers(out io.Writer) error {
