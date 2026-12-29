@@ -18,11 +18,20 @@ A *capataz* is a foreman: it hands out the work and checks the result.
 - One list of every agent and model you can use.
 - Workers can run in [crisol](https://github.com/chispero-labs/crisol) sandboxes.
 
+See [the plan](docs/plan.md) for the design, milestones and release cycle.
+
 ## Build
 
 ```sh
 go install ./cmd/capataz
 ```
+
+## Release
+
+Push a tag, such as `git tag -a v0.1.0 -m "capataz v0.1.0" && git push origin v0.1.0`.
+The workflow publishes the release and updates `chispero-labs/homebrew-tap`, using
+the secret `HOMEBREW_TAP_TOKEN`: a fine-grained token with *Contents: write* on the
+tap only. Pre-releases, such as `v0.1.0-rc.1`, are not sent to the tap.
 
 ## License
 
