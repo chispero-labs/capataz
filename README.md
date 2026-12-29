@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/chispero-labs/chispa/actions/workflows/ci.yml/badge.svg)](https://github.com/chispero-labs/chispa/actions/workflows/ci.yml)
 
-Direct a crew of coding agents, using the subscriptions you already pay for and
-local models.
+Direct a crew of coding agents. Each one works with your own login, or, later,
+with local models.
 
 *Chispa* is Spanish for spark. You bring the spark, and the agents do the heavy
 work.
@@ -11,13 +11,32 @@ work.
 > Early development, with no release yet. One worker can do one task at a time,
 > started by hand.
 
-## Use
+## Install
 
 Needs Git and [crisol](https://github.com/chispero-labs/crisol) 0.1.1 or later.
 
+Until the first release, build it with Go 1.27 or later:
+
 ```sh
-chispa doctor
-chispa workers
+go install github.com/chispero-labs/chispa/cmd/chispa@main
+```
+
+From v0.1.0, with Homebrew:
+
+```sh
+brew trust chispero-labs/tap
+brew install chispero-labs/tap/chispa
+```
+
+Then check it with `chispa doctor`.
+
+Whether a subscription covers an agent that another program starts depends on
+its provider. For Claude, this is
+[not clear yet](docs/plan.md#claude-subscriptions).
+
+## Use
+
+```sh
 cd ~/code/app
 chispa
 ```
