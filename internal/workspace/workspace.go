@@ -34,7 +34,7 @@ type Workspace struct {
 	lock   *os.File
 }
 
-// record remembers what is in the folder, even if cedalion is killed.
+// record remembers what is in the folder, even if chispa is killed.
 type record struct {
 	Task  string
 	Base  string // the commit that the copy was made from
@@ -96,7 +96,7 @@ func (w *Workspace) Dirty() (bool, error) {
 }
 
 // Unsaved returns the task whose work is still only in the folder, because
-// cedalion was killed or could not save it. known is false if there are files,
+// chispa was killed or could not save it. known is false if there are files,
 // but no record of where they came from.
 func (w *Workspace) Unsaved() (task string, found, known bool, err error) {
 	entries, err := os.ReadDir(w.Folder)
@@ -223,7 +223,7 @@ func (w *Workspace) Save(branch, message string) (*Changes, error) {
 	if c.Diff, err = store("diff", w.record.Base, tree); err != nil {
 		return nil, err
 	}
-	name, email := w.config("user.name", "cedalion"), w.config("user.email", "cedalion@localhost")
+	name, email := w.config("user.name", "chispa"), w.config("user.email", "chispa@localhost")
 	commit, err := git(w.Folder, append([]string{
 		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email,
 		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + email,
@@ -323,13 +323,13 @@ func remove(path string) error {
 
 func stateDir() (string, error) {
 	if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "cedalion"), nil
+		return filepath.Join(d, "chispa"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "state", "cedalion"), nil
+	return filepath.Join(home, ".local", "state", "chispa"), nil
 }
 
 // isolated makes Git ignore the user's settings, whose filters and hooks could
@@ -340,7 +340,7 @@ func git(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	for _, e := range os.Environ() {
-		// Such as GIT_DIR, which Git sets when it runs cedalion from a hook.
+		// Such as GIT_DIR, which Git sets when it runs chispa from a hook.
 		if !strings.HasPrefix(e, "GIT_") {
 			cmd.Env = append(cmd.Env, e)
 		}

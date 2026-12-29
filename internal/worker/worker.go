@@ -39,7 +39,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 	}
 	defer stdout.Close()
 	cmd.Stdout, cmd.Stderr = stdoutWriter, &lines{emitter: events}
-	// A separate group, so that Ctrl-C reaches cedalion first and the agent can
+	// A separate group, so that Ctrl-C reaches chispa first and the agent can
 	// stop in its own time.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second

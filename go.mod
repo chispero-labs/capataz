@@ -1,4 +1,4 @@
-module github.com/chispero-labs/cedalion
+module github.com/chispero-labs/chispa
 
 go 1.27
 

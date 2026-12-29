@@ -1,4 +1,4 @@
-// Package cli implements the cedalion command line.
+// Package cli implements the chispa command line.
 package cli
 
 import (
@@ -6,26 +6,26 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/chispero-labs/cedalion/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/crisol"
 )
 
-const usage = `cedalion directs a crew of coding agents.
+const usage = `chispa directs a crew of coding agents.
 
 Usage:
-  cedalion [--no-sandbox]
+  chispa [--no-sandbox]
                     open the full screen in this project
-  cedalion run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"
+  chispa run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"
                     give a worker a task; the result is a new branch
-  cedalion workers   list the agents that can work for you
-  cedalion doctor    check that everything is ready
-  cedalion version   print the version
-  cedalion help      show this help
+  chispa workers   list the agents that can work for you
+  chispa doctor    check that everything is ready
+  chispa version   print the version
+  chispa help      show this help
 
 --no-sandbox runs the worker directly on this computer, where it can do
-everything you can. cedalion explains the risks first.
+everything you can. chispa explains the risks first.
 `
 
-// usageError is a mistake in how cedalion was called.
+// usageError is a mistake in how chispa was called.
 type usageError string
 
 func (e usageError) Error() string { return string(e) }
@@ -45,7 +45,7 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage)
 		return 0
 	case "version", "--version":
-		fmt.Fprintln(stdout, "cedalion", version)
+		fmt.Fprintln(stdout, "chispa", version)
 		return 0
 	case "--no-sandbox":
 		if len(args) == 1 {
@@ -61,7 +61,7 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 	case "doctor":
 		run = doctor
 	default:
-		return report(usageError(fmt.Sprintf("unknown command %q; run cedalion help", args[0])), stderr)
+		return report(usageError(fmt.Sprintf("unknown command %q; run chispa help", args[0])), stderr)
 	}
 	if len(args) > 1 {
 		return report(usageError(fmt.Sprintf("unexpected argument %q", args[1])), stderr)
@@ -74,7 +74,7 @@ func report(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "cedalion:", err)
+	fmt.Fprintln(stderr, "chispa:", err)
 	var usage usageError
 	if errors.As(err, &usage) {
 		return 2

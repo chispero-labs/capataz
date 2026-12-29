@@ -8,7 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 // Only the terminal's own 16 colors, so that they fit light and dark themes.

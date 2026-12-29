@@ -7,9 +7,9 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// The mascot is Cedalion, the small guide who sat on the shoulders of a blind
-// giant and told him where to go. The giant is the worker, so he only opens his
-// eyes when the work is done.
+// The mascot is Chispa, a spark who rides on the shoulders of a giant and tells
+// him where to go. The giant is the worker, so he only opens his eyes when the
+// work is done. The spark's flame shows how it is going.
 
 const frameTime = 200 * time.Millisecond
 
@@ -26,55 +26,56 @@ const (
 
 const (
 	mascotWidth  = 18
-	mascotHeight = 5
+	mascotHeight = 6
 )
 
-// Each drawing has five lines: two for Cedalion and three for the giant.
+// Each drawing has six lines: three for the spark and three for the giant.
 var (
-	resting = []string{"    ▗█▖", "   (• •)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
-	blink   = []string{"    ▗█▖", "   (- -)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
-	look    = []string{"    ▗█▖", "   ( ••)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
-	hum     = []string{"    ▗█▖", "   (• •)", " ▄███████▄ ♪", " █  ─ ─  █", " █   o   █"}
+	resting = []string{"     ,", "    ▟█▙", "   (• •)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
+	flicker = []string{"      '", "    ▟█▙", "   (• •)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
+	blink   = []string{"     ,", "    ▟█▙", "   (- -)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
+	look    = []string{"    ,", "    ▟█▙", "   ( ••)", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"}
+	hum     = []string{"      '", "    ▟█▙", "   (• •)", " ▄███████▄ ♪", " █  ─ ─  █", " █   o   █"}
 
 	drawings = map[mood][][]string{
-		idle: {resting, blink, resting, look, hum, resting},
+		idle: {resting, flicker, blink, resting, look, hum},
 		asleep: {
-			{"    ▗█▖", "   (- -) z", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"},
-			{"    ▗█▖   z", "   (- -) z", " ▄███████▄", " █  ─ ─  █ z", " █   o   █"},
-			{"    ▗█▖ z z", "   (-o-)", " ▄███████▄ z", " █  ─ ─  █", " █   O   █"},
+			{"", "     ▖", "   (- -) z", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"},
+			{"", "     ▗    z", "   (- -) z", " ▄███████▄", " █  ─ ─  █ z", " █   o   █"},
+			{"        z", "     ▖  z", "   (-o-)", " ▄███████▄ z", " █  ─ ─  █", " █   O   █"},
 		},
 		working: {
-			{"    ▗█▖     ▄█▄", "   (•o•)╯    │", " ▄███████▄  ╱", " █  ─ ─  █ ╱", " █   ▄   █"},
-			{"    ▗█▖", "   (•o•)━   ▄█▄", " ▄███████▄  ╱", " █  ─ ─  █ ╱", " █   ▄   █"},
-			{"    ▗█▖", "   (>o<)", " ▄███████▄", " █  ─ ─  █   ▐▌ *", " █   o   █━━━▐▌"},
-			{"    ▗█▖", "  ╰(•o•)      '", " ▄███████▄   ' *", " █  ─ ─  █   ▐▌", " █   ▄   █━━━▐▌ '"},
+			{"    ' ,", "    ▟█▙     ▄█▄", "   (•o•)╯    │", " ▄███████▄  ╱", " █  ─ ─  █ ╱", " █   ▄   █"},
+			{"     , '", "    ▟█▙", "   (•o•)━   ▄█▄", " ▄███████▄  ╱", " █  ─ ─  █ ╱", " █   ▄   █"},
+			{"   ' ▲ ,", "    ▟█▙", "   (>o<)", " ▄███████▄", " █  ─ ─  █   ▐▌ *", " █   o   █━━━▐▌"},
+			{"   , ▲ '", "    ▟█▙ '", "  ╰(•o•)      '", " ▄███████▄   ' *", " █  ─ ─  █   ▐▌", " █   ▄   █━━━▐▌ '"},
 		},
 		asking: {
-			{"    ▗█▖  ?", "   (•o•)╯", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"},
-			{"    ▗█▖   ?", "   (• •)╯", " ▄███████▄ ?", " █  ─ ─  █", " █   ▂   █"},
+			{"     ,", "    ▟█▙  ?", "   (•o•)╯", " ▄███████▄", " █  ─ ─  █", " █   ▂   █"},
+			{"      '", "    ▟█▙   ?", "   (• •)╯", " ▄███████▄ ?", " █  ─ ─  █", " █   ▂   █"},
 		},
 		happy: {
-			{"    ▗█▖", "  ╲(^o^)╱", " ▄███████▄ ✦", " █  • •  █", " █  ╰─╯  █"},
-			{"  ╲ ▗█▖ ╱", "   (^o^)   ✦", " ▄███████▄", " █  ^ ^  █", " █  ╰─╯  █"},
+			{"   ' ▲ '", "    ▟█▙", "  ╲(^o^)╱", " ▄███████▄ ✦", " █  • •  █", " █  ╰─╯  █"},
+			{"  ✦  ▲  ✦", "  ╲ ▟█▙ ╱", "   (^o^)   ✦", " ▄███████▄", " █  ^ ^  █", " █  ╰─╯  █"},
 		},
 		upset: {
-			{"    ▗█▖", "   (x_x)", " ▄███████▄ '", " █  ─ ─  █", " █  ╭─╮  █"},
-			{"    ▗█▖ '", "   (>_<)", " ▄███████▄", " █  ─ ─  █ '", " █  ╭─╮  █"},
+			{"      ~", "     ~", "   (x_x)", " ▄███████▄", " █  ─ ─  █", " █  ╭─╮  █"},
+			{"     ~", "      ~", "   (>_<)", " ▄███████▄", " █  ─ ─  █ '", " █  ╭─╮  █"},
 		},
 	}
 	// How many frames each drawing stays.
 	pace = map[mood]int{idle: 5, asleep: 5, working: 1, asking: 3, happy: 2, upset: 4}
 
 	sayings = map[mood][]string{
-		idle: {"Where to, boss?", "He's strong. I'm the one with the ideas.", "Nice view from up here.",
-			"Point at something and we'll build it.", "He can't see, but he never complains."},
-		asleep: {"Zzz… five more minutes…"},
-		working: {"Left! No, MY left", "A bit higher", "Careful with that production server", "Mind the semicolon",
-			"Straight on until the tests pass", "Hit it again", "Not that file. The other one", "Duck", "Almost there",
-			"Trust me, I can see it from here"},
+		idle: {"Where to, boss?", "He's strong. I'm the bright one.", "All I need is a task to light up.",
+			"Point at something and we'll build it.", "Small, but I start fires."},
+		asleep: {"Zzz… just embers…"},
+		working: {"Left! No, MY left", "Hot, hot, hot", "Careful with that production server", "Mind the semicolon",
+			"Straight on until the tests pass", "Hit it again", "Not that file. The other one", "Now we're cooking", "Almost there",
+			"Sparks are normal. Probably"},
 		asking: {"Whoa, stop! Boss, a question."},
-		happy:  {"We did it! (He helped.)", "Open your eyes, big guy. Look!", "Exactly where I pointed."},
-		upset:  {"I said LEFT.", "That wall was there before… wasn't it?"},
+		happy:  {"We did it! (He helped.)", "Open your eyes, big guy. Look!", "Lit!"},
+		upset:  {"Pfff…", "I said LEFT.", "Got a match, boss?"},
 	}
 )
 
@@ -82,15 +83,15 @@ var (
 func drawMascot(m mood, frame int) string {
 	d := drawings[m]
 	lines := d[frame/pace[m]%len(d)]
-	guide := yellow
+	spark := yellow
 	if m == upset {
-		guide = red
+		spark = dim // gone out
 	}
 	out := make([]string, mascotHeight)
 	for i, l := range lines {
 		l += strings.Repeat(" ", max(0, mascotWidth-lipgloss.Width(l)))
-		if i < 2 {
-			l = guide.Render(l)
+		if i < 3 {
+			l = spark.Render(l)
 		} else {
 			l = cyan.Render(l)
 		}

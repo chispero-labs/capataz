@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/chispero-labs/cedalion/internal/cli"
+	"github.com/chispero-labs/chispa/internal/cli"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".

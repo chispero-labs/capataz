@@ -12,9 +12,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/chispero-labs/cedalion/internal/site"
-	"github.com/chispero-labs/cedalion/internal/task"
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/site"
+	"github.com/chispero-labs/chispa/internal/task"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 // screen drives the model without a terminal.
@@ -94,16 +94,16 @@ func TestConversation(t *testing.T) {
 		emit(worker.Tool{ID: "1", Command: "go test", Output: strings.Repeat("ok\n", 20), Known: true, Done: true})
 		emit(worker.Tool{ID: "2", Title: "Edit main.go", Done: true,
 			Diffs: []worker.Diff{{Path: "main.go", Old: "a\nold\nb\n", New: "a\nnew\nb\n"}}})
-		return &task.Result{Task: r.Task, Branch: fmt.Sprintf("cedalion/%d", len(requests)), Summary: "main.go | 2 +-"}, nil
+		return &task.Result{Task: r.Task, Branch: fmt.Sprintf("chispa/%d", len(requests)), Summary: "main.go | 2 +-"}, nil
 	})
-	s.shows("I guide the giants", "app", "claude")
+	s.shows("I light the fire", "app", "claude")
 	s.submit("/worker")
 	s.do(tea.KeyDown)
 	s.do(tea.KeyEnter)
 	s.submit("do it")
 	s.finishTask()
 	s.shows("› do it", "I will add main.go", "✓ write", "▸ test", "● $ go test", "… 14 more lines",
-		"main.go  +1 -1", "- old", "+ new", "✓ Done", "git diff HEAD...cedalion/1", "continues cedalion/1")
+		"main.go  +1 -1", "- old", "+ new", "✓ Done", "git diff HEAD...chispa/1", "continues chispa/1")
 	if got := ansi.Strip(s.View().Content); strings.Contains(got, "Terminal") || strings.Contains(got, "noise") {
 		t.Errorf("the screen shows old or technical details:\n%s", got)
 	}
@@ -123,7 +123,7 @@ func TestConversation(t *testing.T) {
 	if r := requests[0]; r.Worker != "kiro" || r.Task != "do it" || r.Previous != nil {
 		t.Errorf("first request = %+v", r)
 	}
-	if p := requests[1].Previous; p == nil || p.Branch != "cedalion/1" {
+	if p := requests[1].Previous; p == nil || p.Branch != "chispa/1" {
 		t.Errorf("a follow-up continues from %+v", p)
 	}
 	if p := requests[2].Previous; p != nil {
@@ -137,10 +137,10 @@ func TestConversation(t *testing.T) {
 func TestStop(t *testing.T) {
 	s := newScreen(t, func(ctx context.Context, _ task.Request, _ func(any)) (*task.Result, error) {
 		<-ctx.Done()
-		return &task.Result{Branch: "cedalion/x"}, context.Cause(ctx)
+		return &task.Result{Branch: "chispa/x"}, context.Cause(ctx)
 	})
 	s.submit("wait")
-	s.press('c', tea.ModCtrl) // stops the task, not cedalion
+	s.press('c', tea.ModCtrl) // stops the task, not chispa
 	s.shows("Stopping", "saving what is done so far")
 	s.finishTask()
 	s.shows("Unfinished work saved", "✗ stopped by you")
@@ -148,7 +148,7 @@ func TestStop(t *testing.T) {
 		t.Errorf("err = %v", s.outcome.Err)
 	}
 	if cmd := s.press('c', tea.ModCtrl); cmd == nil {
-		t.Error("ctrl+c does not close cedalion when idle")
+		t.Error("ctrl+c does not close chispa when idle")
 	}
 }
 
@@ -159,7 +159,7 @@ func (f *fakeSite) Load() (site.State, error) {
 		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks",
 			Options: []site.Option{{ID: "allow", Label: "Allow"}, {ID: "dismiss", Label: "Dismiss"}}}},
 		Sandboxes: []site.Sandbox{
-			{Name: "crisol-claude-app-1", Agent: "claude", Status: "running", Folder: "/s/cedalion/projects/1/claude/files/app", Crisol: true},
+			{Name: "crisol-claude-app-1", Agent: "claude", Status: "running", Folder: "/s/chispa/projects/1/claude/files/app", Crisol: true},
 			{Name: "mine", Agent: "shell", Status: "stopped", Folder: "/x"}},
 	}, nil
 }
@@ -221,7 +221,7 @@ func TestSections(t *testing.T) {
 	}
 
 	// The sandbox of a running task is protected.
-	s.running, s.folder = true, "/s/cedalion/projects/1/claude/files/app"
+	s.running, s.folder = true, "/s/chispa/projects/1/claude/files/app"
 	s.do(tea.KeyUp)
 	s.do(tea.KeyEnter)
 	s.shows("A worker is using it now", "❯ 1. Back")
@@ -230,7 +230,7 @@ func TestSections(t *testing.T) {
 func TestBlockedConnectionAsks(t *testing.T) {
 	s := newScreen(t, nil)
 	state, _ := s.opts.Site.Load()
-	s.running, s.folder = true, "/s/cedalion/projects/1/claude/files/app"
+	s.running, s.folder = true, "/s/chispa/projects/1/claude/files/app"
 	s.typeText("I am typing")
 	s.Update(siteMsg{state: state})
 	if s.dialog() != nil {

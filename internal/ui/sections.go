@@ -8,9 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/chispero-labs/cedalion/internal/site"
-	"github.com/chispero-labs/cedalion/internal/task"
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/site"
+	"github.com/chispero-labs/chispa/internal/task"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 // Controller lists and changes sandboxes. It is site.Site, except in tests.
@@ -81,7 +81,7 @@ func commands() []command {
 			m.say(strings.Join(out, "\n") + "\n\n" + dim.Render("shift+enter adds a line · ↑↓ and page up, page down scroll"))
 			return nil
 		}},
-		{"/quit", "close cedalion", false, func(*model, string) tea.Cmd { return tea.Quit }},
+		{"/quit", "close chispa", false, func(*model, string) tea.Cmd { return tea.Quit }},
 	}
 }
 
@@ -412,10 +412,10 @@ func (m *model) feel(new mood) { m.mood, m.since = new, m.frame }
 
 func tick() tea.Cmd { return tea.Tick(frameTime, func(time.Time) tea.Msg { return tickMsg{} }) }
 
-// short names a folder. cedalion's own copies have long paths.
+// short names a folder. chispa's own copies have long paths.
 func short(folder string) string {
 	folder = worker.Clean(folder)
-	if _, rest, ok := strings.Cut(folder, "/cedalion/projects/"); ok {
+	if _, rest, ok := strings.Cut(folder, "/chispa/projects/"); ok {
 		if _, name, ok := strings.Cut(rest, "/files/"); ok {
 			return name + " (worker's copy)"
 		}
