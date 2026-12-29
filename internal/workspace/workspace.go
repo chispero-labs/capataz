@@ -44,12 +44,33 @@ type record struct {
 // Open finds the repository that contains dir and reserves the worker's folder
 // for it, until Close.
 func Open(dir, worker string) (*Workspace, error) {
-	repo, err := git(dir, nil, "rev-parse", "--show-toplevel")
+	w, err := Find(dir, worker)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := git(repo, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		return nil, fmt.Errorf("%s has no commits yet; workers start from the last commit", repo)
+	if _, err := git(w.Repo, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return nil, fmt.Errorf("%s has no commits yet; workers start from the last commit", w.Repo)
+	}
+	w.lock, err = os.OpenFile(filepath.Join(w.root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(w.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		w.lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is already working on this project", worker)
+		}
+		return nil, err
+	}
+	return w, nil
+}
+
+// Find is Open without the reservation, to read about a workspace that may be
+// in use. It must not be used to change the folder.
+func Find(dir, worker string) (*Workspace, error) {
+	repo, err := git(dir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
 	}
 	state, err := stateDir()
 	if err != nil {
@@ -69,25 +90,43 @@ func Open(dir, worker string) (*Workspace, error) {
 		return nil, err
 	}
 	// crisol lists folders without symbolic links.
-	if w.Folder, err = filepath.EvalSymlinks(w.Folder); err != nil {
-		return nil, err
-	}
-	w.lock, err = os.OpenFile(filepath.Join(root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(w.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		w.lock.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%s is already working on this project", worker)
-		}
-		return nil, err
-	}
-	return w, nil
+	w.Folder, err = filepath.EvalSymlinks(w.Folder)
+	return w, err
 }
 
 // Close lets another task use the folder.
 func (w *Workspace) Close() error { return w.lock.Close() }
+
+// SignedIn reports whether the worker's login worked the last time. Most logins
+// are kept inside the sandbox, where chispa cannot look.
+func (w *Workspace) SignedIn() bool {
+	_, err := os.Stat(w.signedInFile())
+	return err == nil
+}
+
+// SetSignedIn remembers whether the worker's login works.
+func (w *Workspace) SetSignedIn(yes bool) error {
+	if yes {
+		return os.WriteFile(w.signedInFile(), nil, 0o600)
+	}
+	if err := os.Remove(w.signedInFile()); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Model returns the model that the worker used last, or "" if unknown.
+func (w *Workspace) Model() string {
+	b, _ := os.ReadFile(filepath.Join(w.root, "model"))
+	return string(b)
+}
+
+// SetModel remembers the model that the worker uses.
+func (w *Workspace) SetModel(name string) error {
+	return os.WriteFile(filepath.Join(w.root, "model"), []byte(name), 0o600)
+}
+
+func (w *Workspace) signedInFile() string { return filepath.Join(w.root, "signed-in") }
 
 // Dirty reports whether the user has changes that the worker will not see.
 func (w *Workspace) Dirty() (bool, error) {

@@ -24,7 +24,8 @@ type screen struct {
 }
 
 func newScreen(t *testing.T, run func(context.Context, task.Request, func(any)) (*task.Result, error)) *screen {
-	s := &screen{t, newModel(Options{Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{}})}
+	s := &screen{t, newModel(Options{Version: "1.2.3", Dir: "/code/app", Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{},
+		Installed: func() []string { return []string{"kiro", "opencode"} }})}
 	s.Init()
 	s.loading = false // its command does not run here
 	s.Update(tea.WindowSizeMsg{Width: 80, Height: 44})
@@ -97,9 +98,7 @@ func TestConversation(t *testing.T) {
 		return &task.Result{Task: r.Task, Branch: fmt.Sprintf("chispa/%d", len(requests)), Summary: "main.go | 2 +-"}, nil
 	})
 	s.shows("I light the fire", "app", "claude")
-	s.submit("/worker")
-	s.do(tea.KeyDown)
-	s.do(tea.KeyEnter)
+	s.submit("/worker kiro")
 	s.submit("do it")
 	s.finishTask()
 	s.shows("› do it", "I will add main.go", "✓ write", "▸ test", "● $ go test", "… 14 more lines",
@@ -152,10 +151,10 @@ func TestStop(t *testing.T) {
 	}
 }
 
-type fakeSite struct{ calls []string }
+type fakeSite struct{ calls, signedIn []string }
 
 func (f *fakeSite) Load() (site.State, error) {
-	return site.State{
+	return site.State{SignedIn: f.signedIn,
 		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks",
 			Options: []site.Option{{ID: "allow", Label: "Allow"}, {ID: "dismiss", Label: "Dismiss"}}}},
 		Sandboxes: []site.Sandbox{
@@ -163,10 +162,13 @@ func (f *fakeSite) Load() (site.State, error) {
 			{Name: "mine", Agent: "shell", Status: "stopped", Folder: "/x"}},
 	}, nil
 }
-func (f *fakeSite) Stop(name string) error           { f.calls = append(f.calls, "stop "+name); return nil }
-func (f *fakeSite) Remove(name string) error         { f.calls = append(f.calls, "rm "+name); return nil }
-func (f *fakeSite) Answer(id, o string) error        { f.calls = append(f.calls, id+" "+o); return nil }
-func (f *fakeSite) Login(a, folder string) *exec.Cmd { return exec.Command("true") }
+func (f *fakeSite) Stop(name string) error    { f.calls = append(f.calls, "stop "+name); return nil }
+func (f *fakeSite) Remove(name string) error  { f.calls = append(f.calls, "rm "+name); return nil }
+func (f *fakeSite) Answer(id, o string) error { f.calls = append(f.calls, id+" "+o); return nil }
+func (f *fakeSite) Login(a, folder string) (*exec.Cmd, func() error, error) {
+	f.calls = append(f.calls, "login "+a)
+	return exec.Command("true"), func() error { return nil }, nil
+}
 
 func TestCommandMenu(t *testing.T) {
 	s := newScreen(t, nil)
@@ -191,6 +193,52 @@ func TestCommandMenu(t *testing.T) {
 	s.running = true
 	s.submit("/new")
 	s.shows("/new has to wait until the task ends")
+}
+
+func TestWorkers(t *testing.T) {
+	s := newScreen(t, nil)
+	fake := s.opts.Site.(*fakeSite)
+	fake.signedIn = []string{"kiro"}
+	state, _ := fake.Load()
+	s.Update(siteMsg{state: state})
+	s.shows("● kiro") // claude cannot start
+	s.submit("/worker")
+	s.shows("❯ 1. kiro", "signed in, chosen now", "2. Sign in to another…  claude")
+	s.do(tea.KeyDown)
+	s.press(tea.KeyEnter, 0)
+	s.shows("Sign in to which worker?", "❯ 1. claude")
+	s.press(tea.KeyEnter, 0)
+	if len(fake.calls) != 1 || fake.calls[0] != "login claude" || s.dialog() != nil {
+		t.Errorf("calls = %v, dialog = %v", fake.calls, s.dialog())
+	}
+	s.shows("● claude (not signed in: /login)")
+	fake.signedIn = []string{"claude", "kiro"}
+	state, _ = fake.Load()
+	s.Update(siteMsg{state: state})
+	s.shows("● claude  ○ kiro  │  app", "/ for commands")
+
+	// The user's choice stays, even without a login.
+	s.submit("/worker kiro")
+	state.SignedIn = []string{"claude"}
+	s.Update(siteMsg{state: state})
+	s.shows("● kiro (not signed in: /login)")
+
+	s.request.NoSandbox = true
+	s.submit("/worker")
+	s.shows("NO SANDBOX", "1. kiro", "installed", "2. opencode")
+}
+
+func TestLayout(t *testing.T) {
+	s := newScreen(t, nil)
+	s.event(worker.Model("Big 5, medium effort"))
+	s.shows("chispa v1.2.3", "claude · Big 5, medium effort · in a sandbox", "/code/app")
+	lines := strings.Split(ansi.Strip(s.View().Content), "\n")
+	if top := strings.Join(lines[:mascotHeight], "\n"); !strings.Contains(top, "chispa") || !strings.Contains(top, "❝") {
+		t.Errorf("the mascot is not at the top:\n%s", top)
+	}
+	if last := lines[len(lines)-1]; !strings.Contains(last, "● claude") || !strings.Contains(last, "app") {
+		t.Errorf("the last line is not the status: %q", last)
+	}
 }
 
 func TestSections(t *testing.T) {

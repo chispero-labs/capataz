@@ -29,6 +29,8 @@ type (
 	}
 	// Plan is the worker's current list of steps.
 	Plan []Step
+	// Model is what the worker thinks with, such as "Opus 5.6, medium effort".
+	Model string
 	// Log is a line of technical detail from crisol or the agent.
 	Log string
 )
@@ -49,6 +51,37 @@ type Diff struct{ Path, Old, New string }
 type Step struct {
 	Text         string
 	Active, Done bool
+}
+
+// model describes the model that a new session starts with, if the agent says.
+func model(options []acp.SessionConfigOption) Model {
+	current := func(id string) string {
+		for _, o := range options {
+			if o.Select == nil || string(o.Select.Id) != id {
+				continue
+			}
+			var values []acp.SessionConfigSelectOption
+			if l := o.Select.Options.Ungrouped; l != nil {
+				values = *l
+			}
+			if l := o.Select.Options.Grouped; l != nil {
+				for _, g := range *l {
+					values = append(values, g.Options...)
+				}
+			}
+			for _, v := range values {
+				if v.Value == o.Select.CurrentValue {
+					return strings.Join(strings.Fields(Clean(v.Name)), " ")
+				}
+			}
+		}
+		return ""
+	}
+	name, effort := current("model"), current("effort")
+	if name != "" && effort != "" {
+		name += ", " + strings.ToLower(effort) + " effort"
+	}
+	return Model(name)
 }
 
 // merge applies an update to t. ACP sends only the fields that changed.

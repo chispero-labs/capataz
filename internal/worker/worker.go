@@ -59,7 +59,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 	conn.SetLogger(slog.New(slog.DiscardHandler))
 	session := make(chan acp.SessionId, 1)
 	done := make(chan error, 1)
-	go func() { done <- converse(context.WithoutCancel(ctx), conn, folder, task, ask != nil, session) }()
+	go func() { done <- converse(context.WithoutCancel(ctx), conn, folder, task, ask != nil, events, session) }()
 
 	select {
 	case err = <-done:
@@ -101,7 +101,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 	}
 }
 
-func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task string, asks bool, session chan<- acp.SessionId) error {
+func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task string, asks bool, events *emitter, session chan<- acp.SessionId) error {
 	// No capabilities: files and terminals belong in the sandbox.
 	_, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
@@ -110,6 +110,9 @@ func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task 
 	s, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: folder, McpServers: []acp.McpServer{}})
 	if err != nil {
 		return err
+	}
+	if m := model(s.ConfigOptions); m != "" {
+		events.emit(m)
 	}
 	if asks && s.Modes != nil && s.Modes.CurrentModeId != "default" {
 		// The user's settings may tell the agent not to ask.

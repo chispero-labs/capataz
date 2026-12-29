@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,7 @@ type Controller interface {
 	Stop(name string) error
 	Remove(name string) error
 	Answer(id, option string) error
-	Login(agent, folder string) *exec.Cmd
+	Login(agent, folder string) (cmd *exec.Cmd, done func() error, err error)
 }
 
 type (
@@ -70,6 +71,7 @@ func commands() []command {
 		}},
 		{"/sandbox", "run workers in sandboxes again", false, func(m *model, _ string) tea.Cmd {
 			m.request.NoSandbox = false
+			m.preferSignedIn()
 			m.say(green.Render("✓ ") + "Workers run in sandboxes.")
 			return nil
 		}},
@@ -150,8 +152,9 @@ func (m *model) load() tea.Cmd {
 // worker needs, once.
 func (m *model) loaded(msg siteMsg) {
 	m.loading, m.siteErr, m.siteKnown = false, msg.err, true
-	if msg.err == nil {
+	if msg.err == nil || len(msg.state.Sandboxes) > 0 {
 		m.site = msg.state
+		m.preferSignedIn()
 	}
 	m.reload()
 	if !m.running || m.request.NoSandbox || m.dialog() != nil || m.input.Value() != "" {
@@ -287,8 +290,17 @@ func (m *model) act(done string, f func() error) tea.Cmd {
 	return func() tea.Msg { return actedMsg{done, f()} }
 }
 
+// login signs an agent in. An empty folder means its folder for this project.
 func (m *model) login(agent, folder string) tea.Cmd {
-	return tea.ExecProcess(m.opts.Site.Login(agent, folder), func(err error) tea.Msg {
+	cmd, done, err := m.opts.Site.Login(agent, folder)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		if err == nil {
+			err = done()
+		}
 		return actedMsg{"Login finished: " + agent, err}
 	})
 }
@@ -298,34 +310,106 @@ func (m *model) loginWorker() tea.Cmd {
 		m.say("Without a sandbox, the worker uses the login on this computer. Open " + m.request.Worker + " yourself to sign in.")
 		return nil
 	}
-	folder, err := m.opts.Folder(m.request.Dir, m.request.Worker)
-	if err != nil {
-		m.fail(err)
-		return nil
+	return m.login(m.request.Worker, "")
+}
+
+// workers lists who can start now, and who needs a login first. Without a
+// sandbox, it is who is installed on this computer; their logins are unknown.
+func (m *model) workers() (ready, others []string) {
+	if m.request.NoSandbox {
+		return m.opts.Installed(), nil
 	}
-	return m.login(m.request.Worker, folder)
+	for _, w := range m.opts.Workers {
+		if slices.Contains(m.site.SignedIn, w) {
+			ready = append(ready, w)
+		} else {
+			others = append(others, w)
+		}
+	}
+	return ready, others
+}
+
+// preferSignedIn picks a worker that can start, unless the user chose one.
+func (m *model) preferSignedIn() {
+	ready, _ := m.workers()
+	if !m.chosen && !m.running && len(ready) > 0 && !slices.Contains(ready, m.request.Worker) {
+		m.request.Worker = ready[0]
+	}
+}
+
+func (m *model) choose(name string) {
+	m.request.Worker, m.chosen = name, true
+	m.say(green.Render("✓ ") + name + " does the next task.")
 }
 
 func (m *model) chooseWorker(name string) tea.Cmd {
+	ready, others := m.workers()
+	switch {
+	case slices.Contains(ready, name):
+		m.choose(name)
+		return nil
+	case slices.Contains(others, name):
+		m.choose(name)
+		if m.siteKnown && m.siteErr == nil {
+			m.say(yellow.Render("! ") + name + " does not seem to be signed in. Type " + bold.Render("/login") + ".")
+		}
+		return nil
+	case name != "":
+		m.say(worker.Clean(name) + " is not available. Type /worker to see who is.")
+		return nil
+	}
 	d := &dialog{title: "Who does the next task?"}
-	for i, w := range m.opts.Workers {
-		if w == name {
-			m.request.Worker = w
-			m.say(green.Render("✓ ") + w + " does the next task.")
-			return nil
+	d.live = func() (string, []choice) {
+		ready, others := m.workers()
+		var out []choice
+		for _, w := range ready {
+			hint := "signed in"
+			if m.request.NoSandbox {
+				hint = "installed"
+			}
+			if w == m.request.Worker {
+				hint += ", chosen now"
+			}
+			out = append(out, choice{w, w, hint, func() tea.Cmd {
+				m.closeDialog(d)
+				m.choose(w)
+				m.refresh()
+				return nil
+			}})
 		}
-		hint := ""
-		if w == m.request.Worker {
-			hint, d.row = "now", i
+		if len(others) > 0 && m.siteKnown {
+			out = append(out, choice{"+", "Sign in to another…", strings.Join(others, ", "), func() tea.Cmd {
+				m.open(m.signIn(d))
+				return nil
+			}})
 		}
-		d.choices = append(d.choices, choice{w, w, hint, func() tea.Cmd {
-			m.closeDialog(d)
-			m.request.Worker = w
-			return nil
-		}})
+		if m.request.NoSandbox {
+			if len(ready) == 0 {
+				return "None of the workers is installed on this computer.", out
+			}
+			return "", out
+		}
+		return m.listText(len(ready), "Nobody is signed in yet."), out
 	}
 	m.open(d)
-	return nil
+	d.row = max(0, slices.Index(ready, m.request.Worker))
+	return m.load()
+}
+
+// signIn lists the workers without a known login, on top of the list parent.
+func (m *model) signIn(parent *dialog) *dialog {
+	d := &dialog{title: "Sign in to which worker?",
+		text: "Claude's login works in all projects. The others need one for each project."}
+	_, others := m.workers()
+	for _, w := range others {
+		d.choices = append(d.choices, choice{w, w, "", func() tea.Cmd {
+			m.closeDialog(d)
+			m.closeDialog(parent)
+			m.request.Worker, m.chosen = w, true
+			return m.login(w, "")
+		}})
+	}
+	return d
 }
 
 // warn explains the risks and waits for the user to accept them.
@@ -347,6 +431,7 @@ func (m *model) warn() {
 			m.closeDialog(d)
 			m.feel(idle)
 			m.request.NoSandbox = true
+			m.preferSignedIn()
 			m.say(red.Render("Workers now run without a sandbox.") + " Type /sandbox to go back.")
 			if m.request.Task != "" {
 				return m.start(m.request.Task)
