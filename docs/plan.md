@@ -92,15 +92,15 @@ notarized, and at least two people other than the author use it.
    agent when another program starts it. If not, that worker needs an API key, and
    the README must say so. Claude is covered [below](#claude-subscriptions); the
    others are still to check.
-2. **Refilling a folder.** Confirm with the real crisol that a sandbox sees the
-   new files after chispa refills its folder.
+2. **A second worker.** Only Claude has done real tasks so far.
 
 ### Decided
 
 - **One folder and sandbox per project and worker**, refilled for every task. A
   new sandbox takes only about 5 seconds (measured on 2026-12-29 with crisol
   0.1.2 and the image already downloaded), but most workers would need a new
-  login in each one.
+  login in each one. Tested with the real crisol: the sandbox sees the new files,
+  and each result has only its own changes.
 - **The sandbox is stopped before chispa fills or reads the folder**, so that
   nothing left running inside can change it meanwhile.
 - **Git never reads the worker's repository on your computer**, because its
@@ -171,9 +171,10 @@ tag: Homebrew verifies checksums.
 
 ### Before the first release
 
-- [ ] Add the `HOMEBREW_TAP_TOKEN` secret to this repository: a fine-grained
+- [x] Add the `HOMEBREW_TAP_TOKEN` secret to this repository: a fine-grained
       token with *Contents: write* on `homebrew-tap` only.
-- [ ] Protect `main` (require CI) and `v*` tags on GitHub.
+- [x] Protect `main` (require CI) and `v*` tags on GitHub.
 - [ ] Tag `v0.1.0-rc.1`. It tests everything except the push to the tap.
 - [ ] Add chispa to the table in the tap's README.
-- [ ] Add install instructions to this README, and remove "Not usable yet".
+- [x] Add install instructions to the README.
+- [ ] With v0.1.0, remove "no release yet" and the Go instructions from the README.
