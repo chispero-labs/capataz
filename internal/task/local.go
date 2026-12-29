@@ -13,7 +13,7 @@ const Risks = `WITHOUT A SANDBOX, the worker runs as you, directly on this compu
   - use your logins: SSH and cloud keys, GitHub, browsers, password files
   - send what it reads anywhere on the internet
 A mistake, or instructions hidden in a file or web page it reads, is enough.
-cedalion passes on the worker's questions, but its own settings decide when it asks.`
+chispa passes on the worker's questions, but its own settings decide when it asks.`
 
 // local has the commands that serve each agent over ACP on this computer.
 var local = map[string]struct {
@@ -34,7 +34,7 @@ func LocalWorkers() []string { return slices.Sorted(maps.Keys(local)) }
 func localCommand(name, folder string) (*exec.Cmd, error) {
 	l, ok := local[name]
 	if !ok {
-		return nil, fmt.Errorf("cedalion cannot run %s without a sandbox", name)
+		return nil, fmt.Errorf("chispa cannot run %s without a sandbox", name)
 	}
 	path, err := exec.LookPath(l.command[0])
 	if err != nil {

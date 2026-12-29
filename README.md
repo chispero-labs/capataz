@@ -1,13 +1,12 @@
-# cedalion
+# chispa
 
-[![CI](https://github.com/chispero-labs/cedalion/actions/workflows/ci.yml/badge.svg)](https://github.com/chispero-labs/cedalion/actions/workflows/ci.yml)
+[![CI](https://github.com/chispero-labs/chispa/actions/workflows/ci.yml/badge.svg)](https://github.com/chispero-labs/chispa/actions/workflows/ci.yml)
 
 Direct a crew of coding agents, using the subscriptions you already pay for and
 local models.
 
-In Greek myth, Cedalion was a servant at the forge of Hephaestus. He sat on the
-shoulders of the blind giant Orion and told him where to go. The agents are the
-giants here: strong, but they need someone to point the way.
+*Chispa* is Spanish for spark. You bring the spark, and the agents do the heavy
+work.
 
 > Early development, with no release yet. One worker can do one task at a time,
 > started by hand.
@@ -17,16 +16,16 @@ giants here: strong, but they need someone to point the way.
 Needs Git and [crisol](https://github.com/chispero-labs/crisol) 0.1.1 or later.
 
 ```sh
-cedalion doctor
-cedalion workers
+chispa doctor
+chispa workers
 cd ~/code/app
-cedalion
+chispa
 ```
 
 Type a task and watch the worker: what it says, the commands it runs with their
 output, and its edits. The next task continues from the last result, without the
 worker's memory of the conversation; type `/new` to start from your last commit.
-Cedalion and his giant, in the corner, show how it is going.
+Chispa and its giant, in the corner, show how it is going.
 
 Type `/` for a menu of commands:
 
@@ -39,38 +38,38 @@ Type `/` for a menu of commands:
 | `/login` | sign the worker in |
 | `/stop` | stop the worker and save what it has done; Esc does the same |
 
-When the worker's sandbox is refused a connection, cedalion asks you at once.
+When the worker's sandbox is refused a connection, chispa asks you at once.
 Allowing it applies to that sandbox and address only, and the worker has to try
 again.
 
-To start with a task, or to use cedalion in a script:
+To start with a task, or to use chispa in a script:
 
 ```sh
-cedalion run claude "Add a --json option to the list command"
-cedalion run --plain claude "Add a --json option to the list command"
+chispa run claude "Add a --json option to the list command"
+chispa run --plain claude "Add a --json option to the list command"
 ```
 
 The worker gets a clone of your last commit in a crisol sandbox, where it can do
-anything without asking. When it ends, cedalion saves its files as one commit on a
-new branch, such as `cedalion/add-a-json-option-3f9a1c`. Your own files and
+anything without asking. When it ends, chispa saves its files as one commit on a
+new branch, such as `chispa/add-a-json-option-3f9a1c`. Your own files and
 current branch do not change. Review the branch before you run its code.
 
 - Uncommitted changes, submodules and Git LFS files are not copied. Files that
-  Git ignores are not brought back; cedalion names them.
-- If cedalion is killed, the next task first saves the unfinished work as a
-  `cedalion/recovered-...` branch. Nothing is deleted before it is saved.
-- After 30 minutes, cedalion stops the worker and saves what it has done. Change
-  this with `cedalion run --timeout 1h`.
+  Git ignores are not brought back; chispa names them.
+- If chispa is killed, the next task first saves the unfinished work as a
+  `chispa/recovered-...` branch. Nothing is deleted before it is saved.
+- After 30 minutes, chispa stops the worker and saves what it has done. Change
+  this with `chispa run --timeout 1h`.
 - Each project and worker has one sandbox, used again for the next task, so you
-  sign in once. If a worker is not signed in, cedalion shows the command to run.
+  sign in once. If a worker is not signed in, chispa shows the command to run.
 - Sandboxes may lack your project's tools, such as Go. If a worker waits for a
   download, look for it in `/connections`.
 - The clones, and a log of each worker's last task, are in
-  `~/.local/state/cedalion`.
+  `~/.local/state/chispa`.
 
 ## Without a sandbox
 
-`cedalion --no-sandbox`, `cedalion run --no-sandbox ...` or `/nosandbox` runs the
+`chispa --no-sandbox`, `chispa run --no-sandbox ...` or `/nosandbox` runs the
 worker directly on your computer, without crisol. **This is dangerous.** The
 worker runs as you, so it can:
 
@@ -101,12 +100,12 @@ See [the plan](docs/plan.md) for the design, milestones and release cycle.
 ## Build
 
 ```sh
-go install ./cmd/cedalion
+go install ./cmd/chispa
 ```
 
 ## Release
 
-Push a tag, such as `git tag -a v0.1.0 -m "cedalion v0.1.0" && git push origin v0.1.0`.
+Push a tag, such as `git tag -a v0.1.0 -m "chispa v0.1.0" && git push origin v0.1.0`.
 The workflow publishes the release and updates `chispero-labs/homebrew-tap`, using
 the secret `HOMEBREW_TAP_TOKEN`: a fine-grained token with *Contents: write* on the
 tap only. Pre-releases, such as `v0.1.0-rc.1`, are not sent to the tap.

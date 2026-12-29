@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chispero-labs/cedalion/internal/crisol"
-	"github.com/chispero-labs/cedalion/internal/worker"
-	"github.com/chispero-labs/cedalion/internal/workspace"
+	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/worker"
+	"github.com/chispero-labs/chispa/internal/workspace"
 )
 
 // Request describes a task.
@@ -42,7 +42,7 @@ type Result struct {
 
 // Besides the events of package worker, Run reports these.
 type (
-	// Phase says what cedalion itself is doing.
+	// Phase says what chispa itself is doing.
 	Phase string
 	// Notice is something that the user should know.
 	Notice string
@@ -210,7 +210,7 @@ func branchName(task string) string {
 	}
 	id := make([]byte, 3)
 	_, _ = rand.Read(id) // never fails
-	return "cedalion/" + strings.TrimPrefix(strings.Trim(slug.String(), "-")+"-"+hex.EncodeToString(id), "-")
+	return "chispa/" + strings.TrimPrefix(strings.Trim(slug.String(), "-")+"-"+hex.EncodeToString(id), "-")
 }
 
 func message(task, worker string) string {
@@ -221,5 +221,5 @@ func message(task, worker string) string {
 	if more {
 		subject += "\n\n" + task
 	}
-	return subject + "\n\nCedalion-Worker: " + worker
+	return subject + "\n\nChispa-Worker: " + worker
 }

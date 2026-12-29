@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 // State is everything on the site.
@@ -25,7 +25,7 @@ type State struct {
 // Sandbox is one sbx sandbox.
 type Sandbox struct {
 	Name, Agent, Status, Folder string
-	Crisol                      bool // made by crisol, or by cedalion through it
+	Crisol                      bool // made by crisol, or by chispa through it
 }
 
 // Approval is a blocked connection that the user can allow.
@@ -160,7 +160,7 @@ func sbx(args ...string) (string, error) {
 	var exit *exec.ExitError
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		err = errors.New("sbx is not installed; run: cedalion doctor")
+		err = errors.New("sbx is not installed; run: chispa doctor")
 	case ctx.Err() != nil:
 		err = fmt.Errorf("sbx %s did not answer", args[0])
 	case errors.As(err, &exit) && len(exit.Stderr) > 0:

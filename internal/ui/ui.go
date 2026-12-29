@@ -15,9 +15,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/chispero-labs/cedalion/internal/site"
-	"github.com/chispero-labs/cedalion/internal/task"
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/site"
+	"github.com/chispero-labs/chispa/internal/task"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 // Options say what the screen starts with.
@@ -77,7 +77,7 @@ type model struct {
 	running bool
 	started time.Time
 	steps   int
-	phase   string // what cedalion is doing; empty while the worker works
+	phase   string // what chispa is doing; empty while the worker works
 	detail  string
 	stop    context.CancelCauseFunc
 	events  chan any
@@ -140,7 +140,7 @@ func (m *model) Init() tea.Cmd {
 	} else if t := m.request.Task; t != "" {
 		cmds = append(cmds, m.start(t))
 	} else {
-		m.say(yellow.Render("Hi, I'm Cedalion. I guide the giants.") + " Give me a task. The worker gets its own copy of the project " +
+		m.say(yellow.Render("Hi, I'm Chispa. You bring the idea, I light the fire.") + " Give me a task. The worker gets its own copy of the project " +
 			"in a sandbox, and the result is a new branch. Your files do not change.")
 		m.say(dim.Render("Later tasks continue from the last result. Type / to see everything I can do."))
 	}
@@ -484,7 +484,7 @@ func (m *model) View() tea.View {
 	if m.width == 0 {
 		return tea.NewView("")
 	}
-	title := yellow.Bold(true).Render(" cedalion") + dim.Render("  "+m.opts.Project+"  ·  ") + cyan.Render(m.request.Worker)
+	title := yellow.Bold(true).Render(" chispa") + dim.Render("  "+m.opts.Project+"  ·  ") + cyan.Render(m.request.Worker)
 	if p := m.request.Previous; p != nil {
 		title += dim.Render("  ·  continues " + p.Branch)
 	}
@@ -494,7 +494,7 @@ func (m *model) View() tea.View {
 	parts := []string{cut(title, m.width), dim.Render(strings.Repeat("─", m.width)), m.view.View(), m.foot()}
 	v := tea.NewView(strings.Join(append(parts, m.bottom()), "\n"))
 	v.AltScreen = true
-	v.WindowTitle = "cedalion · " + m.opts.Project
+	v.WindowTitle = "chispa · " + m.opts.Project
 	return v
 }
 
@@ -565,7 +565,7 @@ func (m *model) foot() string {
 		}
 		return cut(line, m.width)
 	}
-	text := []string{"", yellow.Render("❝ " + says + " ❞"), dim.Render(detail), alert, dim.Render(keys)}
+	text := []string{"", "", yellow.Render("❝ " + says + " ❞"), dim.Render(detail), alert, dim.Render(keys)}
 	art := strings.Split(drawMascot(mood, m.frame-m.since), "\n")
 	for i := range art {
 		art[i] = cut(art[i]+" "+text[i], m.width)

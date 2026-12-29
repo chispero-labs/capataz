@@ -16,14 +16,14 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
-	"github.com/chispero-labs/cedalion/internal/crisol"
-	"github.com/chispero-labs/cedalion/internal/site"
-	"github.com/chispero-labs/cedalion/internal/task"
-	"github.com/chispero-labs/cedalion/internal/ui"
+	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/site"
+	"github.com/chispero-labs/chispa/internal/task"
+	"github.com/chispero-labs/chispa/internal/ui"
 )
 
 const (
-	runUsage       = `usage: cedalion run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"`
+	runUsage       = `usage: chispa run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"`
 	defaultTimeout = 30 * time.Minute
 )
 
@@ -64,7 +64,7 @@ func runTask(args []string, stdout, stderr io.Writer) error {
 	go func() {
 		select {
 		case <-signals:
-			signal.Stop(signals) // a second Ctrl-C ends cedalion at once
+			signal.Stop(signals) // a second Ctrl-C ends chispa at once
 			interrupt(errors.New("interrupted"))
 		case <-ctx.Done():
 		}

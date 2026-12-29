@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chispero-labs/cedalion/internal/task"
-	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/chispa/internal/task"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
-// The test binary also plays crisol and cedalion, chosen by its name.
+// The test binary also plays crisol and chispa, chosen by its name.
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "crisol":
@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 		dir, err := os.Getwd()
 		must(err)
 		fakeAgent(dir)
-	case "cedalion":
+	case "chispa":
 		os.Exit(Run(os.Args[1:], "test", os.Stdout, os.Stderr))
 	default:
 		os.Exit(m.Run())
@@ -186,7 +186,7 @@ func setup(t *testing.T) (project, fake string) {
 	self, err := os.Executable()
 	must(err)
 	must(os.Symlink(self, filepath.Join(bin, "crisol")))
-	must(os.Symlink(self, filepath.Join(bin, "cedalion")))
+	must(os.Symlink(self, filepath.Join(bin, "chispa")))
 	// Only these programs, so that a test can never start a real agent, which
 	// would use someone's plan.
 	for _, name := range []string{"git", "sh", "touch"} {
@@ -213,7 +213,7 @@ func setup(t *testing.T) (project, fake string) {
 	return project, fake
 }
 
-func cedalion(args ...string) (code int, stdout, stderr string) {
+func chispa(args ...string) (code int, stdout, stderr string) {
 	var o, e bytes.Buffer
 	code = Run(args, "test", &o, &e)
 	return code, o.String(), e.String()
@@ -221,7 +221,7 @@ func cedalion(args ...string) (code int, stdout, stderr string) {
 
 func branchIn(t *testing.T, stdout string) string {
 	t.Helper()
-	m := regexp.MustCompile(`(?m)^Branch: (cedalion/\S+)$`).FindStringSubmatch(stdout)
+	m := regexp.MustCompile(`(?m)^Branch: (chispa/\S+)$`).FindStringSubmatch(stdout)
 	if m == nil {
 		t.Fatalf("no branch in %q", stdout)
 	}
@@ -239,7 +239,7 @@ func TestRunTask(t *testing.T) {
 	project, fake := setup(t)
 	must(os.WriteFile(filepath.Join(project, "a.txt"), []byte("my edit\n"), 0o644))
 
-	code, stdout, stderr := cedalion("run", "claude", "write")
+	code, stdout, stderr := chispa("run", "claude", "write")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -255,12 +255,12 @@ func TestRunTask(t *testing.T) {
 	}
 
 	// The next task starts clean, in the same folder.
-	_, stdout, _ = cedalion("run", "claude", "commit")
+	_, stdout, _ = chispa("run", "claude", "commit")
 	same(t, "changes", runGit(project, "diff", "--name-status", "main", branchIn(t, stdout)),
 		"D\ta.txt\nA\tcommitted.txt\nA\tuncommitted.txt")
 	same(t, "commits", runGit(project, "rev-list", "--count", "main.."+branchIn(t, stdout)), "1")
 
-	code, stdout, _ = cedalion("run", "claude", "nothing")
+	code, stdout, _ = chispa("run", "claude", "nothing")
 	if code != 0 || stdout != "No changes.\n" {
 		t.Errorf("no changes: exit code %d, stdout %q", code, stdout)
 	}
@@ -277,7 +277,7 @@ func TestRunTask(t *testing.T) {
 
 func TestRunDoesNotObeyTheWorkersGit(t *testing.T) {
 	project, fake := setup(t)
-	code, stdout, stderr := cedalion("run", "claude", "attack")
+	code, stdout, stderr := chispa("run", "claude", "attack")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -285,7 +285,7 @@ func TestRunDoesNotObeyTheWorkersGit(t *testing.T) {
 	same(t, "nested file", runGit(project, "show", b+":sub/deep/file.txt"), "text")
 	same(t, "link", runGit(project, "show", b+":link"), "/etc/passwd")
 	// The folder, with its read-only parts, can be used again.
-	if code, _, stderr := cedalion("run", "claude", "nothing"); code != 0 {
+	if code, _, stderr := chispa("run", "claude", "nothing"); code != 0 {
 		t.Errorf("exit code %d: %s", code, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(fake, "pwned")); err == nil {
@@ -300,18 +300,18 @@ func TestRunFailures(t *testing.T) {
 		code   int
 		stderr string
 	}{
-		{"no task", []string{"claude"}, 2, "usage: cedalion run"},
-		{"blank task", []string{"claude", " "}, 2, "usage: cedalion run"},
-		{"bad timeout", []string{"--timeout", "0s", "claude", "x"}, 2, "usage: cedalion run"},
+		{"no task", []string{"claude"}, 2, "usage: chispa run"},
+		{"blank task", []string{"claude", " "}, 2, "usage: chispa run"},
+		{"bad timeout", []string{"--timeout", "0s", "claude", "x"}, 2, "usage: chispa run"},
 		{"unknown worker", []string{"nope", "x"}, 2, `unknown worker "nope"; choose from claude, kiro`},
 		{"refusal", []string{"claude", "refuse"}, 1, "it stopped early (refusal)"},
 		{"sign in", []string{"claude", "sign in"}, 1, `the worker is not signed in; run: crisol login claude '`},
-		{"crash", []string{"claude", "crash"}, 1, "cedalion: the worker stopped: exit status 3\n\nLast messages (all in "},
+		{"crash", []string{"claude", "crash"}, 1, "chispa: the worker stopped: exit status 3\n\nLast messages (all in "},
 	}
 	setup(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, _, stderr := cedalion(append([]string{"run"}, tt.args...)...)
+			code, _, stderr := chispa(append([]string{"run"}, tt.args...)...)
 			if code != tt.code {
 				t.Errorf("exit code = %d, want %d", code, tt.code)
 			}
@@ -325,7 +325,7 @@ func TestRunWithoutASandbox(t *testing.T) {
 	bin := os.Getenv("PATH")
 	must(os.Remove(filepath.Join(bin, "crisol"))) // not needed
 
-	code, _, stderr := cedalion("run", "--no-sandbox", "claude", "write")
+	code, _, stderr := chispa("run", "--no-sandbox", "claude", "write")
 	if code != 1 {
 		t.Errorf("exit code = %d", code)
 	}
@@ -334,7 +334,7 @@ func TestRunWithoutASandbox(t *testing.T) {
 	self, err := os.Executable()
 	must(err)
 	must(os.Symlink(self, filepath.Join(bin, "claude-agent-acp")))
-	code, stdout, stderr := cedalion("run", "--no-sandbox", "claude", "write")
+	code, stdout, stderr := chispa("run", "--no-sandbox", "claude", "write")
 	if code != 0 || stdout != "No changes.\n" {
 		t.Errorf("a refused action: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -357,37 +357,37 @@ func TestRunWithoutASandbox(t *testing.T) {
 func TestRunOutsideARepository(t *testing.T) {
 	setup(t)
 	t.Chdir(t.TempDir())
-	code, _, stderr := cedalion("run", "claude", "write")
+	code, _, stderr := chispa("run", "claude", "write")
 	if code != 1 {
 		t.Errorf("exit code = %d", code)
 	}
 	check(t, "stderr", stderr, "not a git repository")
 	runGit(".", "init", "-q")
-	_, _, stderr = cedalion("run", "claude", "write")
+	_, _, stderr = chispa("run", "claude", "write")
 	check(t, "stderr", stderr, "has no commits yet")
 }
 
 func TestRunRescuesUnsavedWork(t *testing.T) {
 	project, fake := setup(t)
-	// Kill cedalion while the worker works.
-	cmd := exec.Command("cedalion", "run", "claude", "hang")
+	// Kill chispa while the worker works.
+	cmd := exec.Command("chispa", "run", "claude", "hang")
 	must(cmd.Start())
 	folder := waitForWorker(t, fake, cmd)
 	must(cmd.Process.Kill())
 	_ = cmd.Wait()
 
-	code, _, stderr := cedalion("run", "claude", "nothing")
+	code, _, stderr := chispa("run", "claude", "nothing")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
-	m := regexp.MustCompile(`cedalion/recovered-hang-\w+`).FindString(stderr)
+	m := regexp.MustCompile(`chispa/recovered-hang-\w+`).FindString(stderr)
 	if m == "" {
 		t.Fatalf("no recovered branch in %q", stderr)
 	}
 	same(t, "file", runGit(project, "show", m+":partial.txt"), "partial")
 
 	// The next task has nothing to rescue.
-	_, _, stderr = cedalion("run", "claude", "commit")
+	_, _, stderr = chispa("run", "claude", "commit")
 	if strings.Contains(stderr, "earlier task") {
 		t.Errorf("rescued again: %s", stderr)
 	}
@@ -395,7 +395,7 @@ func TestRunRescuesUnsavedWork(t *testing.T) {
 
 	// Files without a record are moved, not deleted.
 	must(os.Remove(filepath.Join(folder, "../../task.json")))
-	_, _, stderr = cedalion("run", "claude", "nothing")
+	_, _, stderr = chispa("run", "claude", "nothing")
 	dir := regexp.MustCompile(`They are now in (.*)\.\n`).FindStringSubmatch(stderr)
 	if dir == nil {
 		t.Fatalf("not set aside: %q", stderr)
@@ -423,38 +423,38 @@ func waitForWorker(t *testing.T, fake string, cmd *exec.Cmd) string {
 func TestRunKeepsTheResultWhenTheSandboxDoesNotStop(t *testing.T) {
 	project, fake := setup(t)
 	must(os.WriteFile(filepath.Join(fake, "stop-fails"), nil, 0o600))
-	code, stdout, stderr := cedalion("run", "claude", "write")
+	code, stdout, stderr := chispa("run", "claude", "write")
 	if code != 1 || stdout != "" {
 		t.Errorf("exit code = %d, stdout = %q", code, stdout)
 	}
 	check(t, "stderr", stderr, "the result is not saved, only in ")
-	same(t, "branches", runGit(project, "branch", "--list", "cedalion/*"), "")
+	same(t, "branches", runGit(project, "branch", "--list", "chispa/*"), "")
 }
 
 func TestRunSavesPartialWork(t *testing.T) {
 	project, _ := setup(t)
-	code, stdout, stderr := cedalion("run", "--timeout", "2s", "claude", "hang")
+	code, stdout, stderr := chispa("run", "--timeout", "2s", "claude", "hang")
 	if code != 1 {
 		t.Errorf("exit code = %d", code)
 	}
-	check(t, "stderr", stderr, "cedalion: stopped after 2s")
+	check(t, "stderr", stderr, "chispa: stopped after 2s")
 	same(t, "file", runGit(project, "show", branchIn(t, stdout)+":partial.txt"), "partial")
 }
 
 func TestRunInterrupt(t *testing.T) {
 	project, fake := setup(t)
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("cedalion", "run", "claude", "hang")
+	cmd := exec.Command("chispa", "run", "claude", "hang")
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	must(cmd.Start())
 	waitForWorker(t, fake, cmd)
 	// Meanwhile, the same worker cannot take another task here.
-	_, _, busy := cedalion("run", "claude", "write")
+	_, _, busy := chispa("run", "claude", "write")
 	check(t, "stderr", busy, "claude is already working on this project")
 	must(cmd.Process.Signal(syscall.SIGINT))
 	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
 		t.Errorf("err = %v", err)
 	}
-	check(t, "stderr", stderr.String(), "cedalion: interrupted")
+	check(t, "stderr", stderr.String(), "chispa: interrupted")
 	same(t, "file", runGit(project, "show", branchIn(t, stdout.String())+":partial.txt"), "partial")
 }
