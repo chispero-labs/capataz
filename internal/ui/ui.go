@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
@@ -69,6 +70,7 @@ type model struct {
 	outcome Outcome
 
 	width, height int
+	fewColours    bool // too few to draw the mascot
 	all           bool // show everything, not only the first lines
 	items         []*item
 	tools         map[string]*item
@@ -89,6 +91,7 @@ type model struct {
 	frame  int    // counts time for the animation
 	since  int    // the frame in which the mood changed
 	mood   mood
+	demo   int // the frame in which the demo started, or 0
 
 	dialogs  []*dialog // the last one is on top
 	question *dialog   // the worker's open question, if any
@@ -157,6 +160,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(10, m.width-4))
+		m.redraw()
+	case tea.ColorProfileMsg:
+		m.fewColours = msg.Profile < colorprofile.ANSI256
 		m.redraw()
 	case tea.KeyPressMsg:
 		if cmd, handled := m.key(msg); handled {
@@ -266,6 +272,10 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		text := strings.TrimSpace(m.input.Value())
 		if len(list) > 0 {
 			text = list[m.menu].name
+		}
+		switch strings.ToLower(text) {
+		case "exit", "quit", ":q": // as in a shell; no task is called that
+			text = "/quit"
 		}
 		if strings.HasPrefix(text, "/") {
 			m.input.Reset()
@@ -527,9 +537,13 @@ func (m *model) bottom() string {
 	return box
 }
 
-// roomy reports whether the mascot fits.
+// roomy reports whether the mascot fits, and the terminal has the colours for it.
 func (m *model) roomy() bool {
-	return m.width >= 60 && m.height-3-lipgloss.Height(m.bottom())-mascotHeight >= 8
+	conversation := 8 // lines it needs
+	if m.dialog() != nil {
+		conversation = 5
+	}
+	return !m.fewColours && m.width >= 60 && m.height-3-lipgloss.Height(m.bottom())-mascotHeight >= conversation
 }
 
 func (m *model) viewHeight() int {
@@ -543,7 +557,13 @@ func (m *model) viewHeight() int {
 // top shows the mascot beside the version, the worker, the folder and what the
 // mascot says.
 func (m *model) top() string {
-	art := strings.Split(drawMascot(m.mood, m.frame-m.since), "\n")
+	feels, at, title := m.mood, m.frame-m.since, ""
+	if m.demo > 0 {
+		if d, f, t, ok := demoAt(m.frame - m.demo); ok {
+			feels, at, title = d, f, t
+		}
+	}
+	art := strings.Split(drawMascot(feels, at), "\n")
 	version := m.opts.Version
 	if version != "" && version[0] >= '0' && version[0] <= '9' {
 		version = "v" + version
@@ -557,8 +577,8 @@ func (m *model) top() string {
 	} else {
 		who += dim.Render(" · in a sandbox")
 	}
-	text := [mascotHeight]string{yellow.Bold(true).Render("chispa") + " " + dim.Render(version), who,
-		dim.Render(worker.Clean(m.opts.Dir)), "❝ " + saying(m.mood, m.frame) + " ❞"}
+	text := [mascotHeight]string{"", yellow.Bold(true).Render("chispa") + " " + dim.Render(version), who,
+		dim.Render(worker.Clean(m.opts.Dir)), cyan.Render(title), "❝ " + saying(feels, m.frame) + " ❞"}
 	for i := range art {
 		art[i] = cut(art[i]+"  "+text[i], m.width)
 	}

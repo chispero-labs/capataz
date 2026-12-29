@@ -38,45 +38,53 @@ type (
 
 // command is something the user can type.
 type command struct {
-	name, hint string
+	name, also string // also has other words for it
+	hint       string
 	busy       bool // also while a worker works
 	run        func(m *model, arg string) tea.Cmd
 }
 
 func commands() []command {
 	return []command{
-		{"/connections", "allow or refuse blocked connections", true, func(m *model, _ string) tea.Cmd { return m.connections() }},
-		{"/sandboxes", "stop, delete or sign in to sandboxes", true, func(m *model, _ string) tea.Cmd { return m.sandboxes() }},
-		{"/worker", "choose who does the next task", false, (*model).chooseWorker},
-		{"/new", "start the next task from your last commit", false, func(m *model, _ string) tea.Cmd {
+		{"/connections", "network blocked allow approve approvals firewall internet telemetry", "allow or refuse blocked connections", true, func(m *model, _ string) tea.Cmd { return m.connections() }},
+		{"/sandboxes", "site boxes containers crisol sbx delete remove rm ls", "stop, delete or sign in to sandboxes", true, func(m *model, _ string) tea.Cmd { return m.sandboxes() }},
+		{"/worker", "agent agents workers model who switch change use", "choose who does the next task", false, (*model).chooseWorker},
+		{"/new", "clear reset restart fresh", "start the next task from your last commit", false, func(m *model, _ string) tea.Cmd {
 			m.request.Previous = nil
 			m.say(dim.Render("The next task starts from your last commit."))
 			return nil
 		}},
-		{"/details", "show all output and changes, or only the first lines", true, func(m *model, _ string) tea.Cmd {
+		{"/details", "verbose more less output diff", "show all output and changes, or only the first lines", true, func(m *model, _ string) tea.Cmd {
 			m.all = !m.all
 			m.redraw()
 			return nil
 		}},
-		{"/login", "sign the worker in", false, func(m *model, _ string) tea.Cmd { return m.loginWorker() }},
-		{"/stop", "stop the worker and save what it has done (or press esc)", true, func(m *model, _ string) tea.Cmd {
+		{"/login", "signin sign-in auth account", "sign the worker in", false, func(m *model, _ string) tea.Cmd { return m.loginWorker() }},
+		{"/stop", "cancel abort interrupt kill halt", "stop the worker and save what it has done (or press esc)", true, func(m *model, _ string) tea.Cmd {
 			m.stopWorker()
 			return nil
 		}},
-		{"/nosandbox", "run workers directly on this computer: dangerous", false, func(m *model, _ string) tea.Cmd {
+		{"/nosandbox", "no-sandbox unsafe local uncontained yolo", "run workers directly on this computer: dangerous", false, func(m *model, _ string) tea.Cmd {
 			if !m.request.NoSandbox {
 				m.request.Task = ""
 				m.warn()
 			}
 			return nil
 		}},
-		{"/sandbox", "run workers in sandboxes again", false, func(m *model, _ string) tea.Cmd {
+		{"/sandbox", "safe contained", "run workers in sandboxes again", false, func(m *model, _ string) tea.Cmd {
 			m.request.NoSandbox = false
 			m.preferSignedIn()
 			m.say(green.Render("✓ ") + "Workers run in sandboxes.")
 			return nil
 		}},
-		{"/help", "list the commands", true, func(m *model, _ string) tea.Cmd {
+		{"/demo", "mascot pet chispero animation moods states show", "show every mood of the mascot, one by one", true, func(m *model, _ string) tea.Cmd {
+			m.demo = max(1, m.frame)
+			if !m.roomy() {
+				m.say("The mascot needs a bigger window, and a terminal with 256 colours.")
+			}
+			return nil
+		}},
+		{"/help", "commands ? h man", "list the commands", true, func(m *model, _ string) tea.Cmd {
 			var out []string
 			for _, c := range commands() {
 				out = append(out, yellow.Render(pad(c.name, 14))+c.hint)
@@ -84,41 +92,107 @@ func commands() []command {
 			m.say(strings.Join(out, "\n") + "\n\n" + dim.Render("shift+enter adds a line · ↑↓ and page up, page down scroll"))
 			return nil
 		}},
-		{"/quit", "close chispa", false, func(*model, string) tea.Cmd { return tea.Quit }},
+		{"/quit", "exit q bye close leave", "close chispa", false, func(*model, string) tea.Cmd { return tea.Quit }},
 	}
 }
 
+// match is a command that fits, and the other word that the user typed for it.
+type match struct {
+	command
+	word string
+}
+
+// search finds commands by name, other words for them, small typing mistakes
+// and, last, their descriptions. The best come first.
+func search(text string) []match {
+	text = strings.ToLower(strings.TrimPrefix(text, "/"))
+	var found [7][]match
+	for _, c := range commands() {
+		name := strings.TrimPrefix(c.name, "/")
+		rank, word := len(found), ""
+		better := func(r int, w string) {
+			if r < rank {
+				rank, word = r, w
+			}
+		}
+		switch {
+		case name == text:
+			better(0, "")
+		case strings.HasPrefix(name, text):
+			better(2, "")
+		case strings.Contains(name, text):
+			better(4, "")
+		case mistyped(text, name):
+			better(5, "")
+		}
+		for _, w := range strings.Fields(c.also) {
+			switch {
+			case w == text:
+				better(1, w)
+			case strings.HasPrefix(w, text):
+				better(3, w)
+			case mistyped(text, w):
+				better(5, w)
+			}
+		}
+		if len(text) >= 3 && strings.Contains(strings.ToLower(c.hint), text) {
+			better(6, "")
+		}
+		if rank < len(found) {
+			found[rank] = append(found[rank], match{c, word})
+		}
+	}
+	return slices.Concat(found[:]...)
+}
+
+// mistyped reports whether one wrong, missing, extra or swapped letter turns
+// text into word.
+func mistyped(text, word string) bool {
+	if len(text) < 4 || text == word {
+		return false
+	}
+	i := 0
+	for i < len(text) && i < len(word) && text[i] == word[i] {
+		i++
+	}
+	a, b := text[i:], word[i:]
+	switch len(a) - len(b) {
+	case 0:
+		return a[1:] == b[1:] || len(a) > 1 && a[0] == b[1] && a[1] == b[0] && a[2:] == b[2:]
+	case 1:
+		return a[1:] == b
+	case -1:
+		return a == b[1:]
+	}
+	return false
+}
+
 // matches lists the commands that fit what the user has typed so far.
-func (m *model) matches() []command {
+func (m *model) matches() []match {
 	text := m.input.Value()
 	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") {
 		return nil
 	}
-	var first, other []command
-	for _, c := range commands() {
-		if strings.HasPrefix(c.name, text) {
-			first = append(first, c)
-		} else if strings.Contains(c.name, text[1:]) {
-			other = append(other, c)
-		}
-	}
-	return append(first, other...)
+	return search(text)
 }
 
 func (m *model) command(text string) tea.Cmd {
 	name, arg, _ := strings.Cut(text, " ")
-	for _, c := range commands() {
-		if c.name != name {
-			continue
-		}
-		if m.running && !c.busy {
-			m.say(yellow.Render("! ") + name + " has to wait until the task ends. /stop ends it now.")
-			return nil
-		}
-		return c.run(m, strings.TrimSpace(arg))
+	found := search(name)
+	if len(found) == 0 {
+		m.say("I don't know " + worker.Clean(name) + ". Type / to see what I can do.")
+		return nil
 	}
-	m.say("I don't know " + worker.Clean(name) + ". Type / to see what I can do.")
-	return nil
+	c := found[0]
+	if typed := strings.ToLower(strings.TrimPrefix(name, "/")); "/"+typed != c.name && typed != c.word {
+		m.say("I don't know " + worker.Clean(name) + ". Did you mean " + bold.Render(c.name) + "?")
+		return nil
+	}
+	if m.running && !c.busy {
+		m.say(yellow.Render("! ") + c.name + " has to wait until the task ends. /stop ends it now.")
+		return nil
+	}
+	return c.run(m, strings.TrimSpace(arg))
 }
 
 // menuView shows the commands that match, above the input.
@@ -127,13 +201,16 @@ func (m *model) menuView(width, height int) string {
 	var out []string
 	from, to := window(len(list), m.menu, max(1, height))
 	for i := from; i < to; i++ {
-		name := pad(list[i].name, 14)
+		name, hint := pad(list[i].name, 14), list[i].hint
+		if w := list[i].word; w != "" {
+			hint = "(" + w + ") " + hint
+		}
 		if i == m.menu {
 			name = yellow.Bold(true).Render("❯ " + name)
 		} else {
 			name = "  " + name
 		}
-		out = append(out, cut(" "+name+dim.Render(list[i].hint), width))
+		out = append(out, cut(" "+name+dim.Render(hint), width))
 	}
 	return strings.Join(out, "\n")
 }

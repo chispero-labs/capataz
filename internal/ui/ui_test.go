@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/chispero-labs/chispa/internal/site"
@@ -197,6 +198,49 @@ func TestCommandMenu(t *testing.T) {
 	s.running = true
 	s.submit("/new")
 	s.shows("/new has to wait until the task ends")
+}
+
+func TestCommandSearch(t *testing.T) {
+	for text, want := range map[string]string{
+		"/quit": "/quit", "/exit": "/quit", "/ex": "/quit", "/EXIT": "/quit", "/q": "/quit", "/qiut": "/quit", "/exti": "/quit",
+		"/agent": "/worker", "/clear": "/new", "/cancel": "/stop", "/verbose": "/details", "/yolo": "/nosandbox", "/sandbox": "/sandbox",
+		"/sandboxs": "/sandboxes", "/conections": "/connections", "/signin": "/login", "/?": "/help", "/s": "/sandboxes", "/computer": "/nosandbox",
+		"/xyzzy": "",
+	} {
+		got := ""
+		if found := search(text); len(found) > 0 {
+			got = found[0].name
+		}
+		if got != want {
+			t.Errorf("%s finds %q first, want %q", text, got, want)
+		}
+	}
+	seen := map[string]string{}
+	for _, c := range commands() {
+		for _, w := range append(strings.Fields(c.also), c.name[1:]) {
+			if other := seen[w]; other != "" {
+				t.Errorf("%q means both %s and %s", w, other, c.name)
+			}
+			seen[w] = c.name
+		}
+	}
+
+	s := newScreen(t, nil)
+	s.typeText("/exi")
+	s.shows("❯ /quit", "(exit) close chispa")
+	s.do(tea.KeyEscape)
+	s.submit("/agent kiro")
+	if s.request.Worker != "kiro" {
+		t.Error("/agent kiro did not choose kiro")
+	}
+	s.submit("/wroker claude")
+	s.shows("Did you mean /worker?")
+	for _, text := range []string{"/exit", "exit", "Quit"} {
+		s.typeText(text)
+		if cmd := s.press(tea.KeyEnter, 0); cmd == nil || s.running {
+			t.Errorf("%q does not close chispa", text)
+		}
+	}
 }
 
 func TestWorkers(t *testing.T) {
@@ -403,7 +447,25 @@ func TestNoSandbox(t *testing.T) {
 }
 
 func TestMascotKeepsItsSize(t *testing.T) {
+	if len(drawings) != len(pace) {
+		t.Errorf("%d moods have drawings, want %d", len(drawings), len(pace))
+	}
 	for m, frames := range drawings {
+		for i, rows := range frames {
+			if len(rows) != 2*mascotHeight {
+				t.Fatalf("mood %d, drawing %d has %d rows", m, i, len(rows))
+			}
+			for _, row := range rows {
+				if len(row) != mascotWidth {
+					t.Fatalf("mood %d, drawing %d: %q is %d wide", m, i, row, len(row))
+				}
+				for _, p := range []byte(row) {
+					if p != '.' && pixels[p] == "" {
+						t.Errorf("mood %d, drawing %d: no colour for %q", m, i, p)
+					}
+				}
+			}
+		}
 		for i := range len(frames) * pace[m] {
 			lines := strings.Split(ansi.Strip(drawMascot(m, i)), "\n")
 			if len(lines) != mascotHeight {
@@ -418,6 +480,54 @@ func TestMascotKeepsItsSize(t *testing.T) {
 		if len(sayings[m]) == 0 {
 			t.Errorf("mood %d has nothing to say", m)
 		}
+	}
+}
+
+func TestWaitingEyes(t *testing.T) {
+	drawn := map[int]int{}
+	for i := range 60 {
+		drawn[waiting(i)]++
+	}
+	for d := range drawn {
+		if d >= len(drawings[idle]) {
+			t.Errorf("there is no drawing %d", d)
+		}
+	}
+	if open := drawn[0] + drawn[1]; open < 45 || drawn[2] == 0 || drawn[4]+drawn[5] == 0 {
+		t.Errorf("drawings shown: %v", drawn)
+	}
+}
+
+func TestDemo(t *testing.T) {
+	s := newScreen(t, nil)
+	s.Update(tickMsg{})
+	s.submit("/demo")
+	shown := map[string]bool{}
+	for range 200 {
+		for _, d := range demo {
+			if strings.Contains(ansi.Strip(s.top()), ": "+d.name) {
+				shown[d.name] = true
+			}
+		}
+		s.Update(tickMsg{})
+	}
+	if len(shown) != len(drawings) {
+		t.Errorf("the demo showed %v", shown)
+	}
+	if strings.Contains(ansi.Strip(s.top()), "demo") {
+		t.Error("the demo does not end")
+	}
+}
+
+func TestFewColours(t *testing.T) {
+	s := newScreen(t, nil)
+	s.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI})
+	if s.roomy() {
+		t.Error("the mascot is drawn without the colours for its face")
+	}
+	s.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
+	if !s.roomy() {
+		t.Error("the mascot is missing with 256 colours")
 	}
 }
 

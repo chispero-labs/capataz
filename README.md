@@ -29,7 +29,8 @@ The top shows the version, the worker with the model it used last, and the
 folder. The line at the bottom shows who works, who else is signed in, and the
 project.
 
-Type `/` for a menu of commands:
+Type `/` for a menu of commands. It also finds other words, such as `/exit` or
+`/agent`, and small typing mistakes:
 
 | Command | |
 |---|---|
@@ -37,6 +38,7 @@ Type `/` for a menu of commands:
 | `/sandboxes` | all sbx sandboxes, also those you made with crisol or sbx: stop, delete, sign in |
 | `/worker` | choose who does the next task, from the workers that are signed in, or sign in to another |
 | `/details` | show all output and changes, or only the first lines |
+| `/demo` | show every mood of the mascot, one by one |
 | `/login` | sign the worker in |
 | `/stop` | stop the worker and save what it has done; Esc does the same |
 
