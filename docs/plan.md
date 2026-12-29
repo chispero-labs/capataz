@@ -1,6 +1,6 @@
 # Plan
 
-What capataz will do, in the order it will be built. Each milestone is one
+What cedalion will do, in the order it will be built. Each milestone is one
 release that is useful by itself.
 
 ## Design
@@ -8,40 +8,41 @@ release that is useful by itself.
 ```
 you ── lead agent (your own Claude Code, or another MCP client)
           │  MCP over stdio: list_workers, delegate, status, result, cancel
-       capataz
+       cedalion
           │  ACP over stdio
        crisol acp <agent> ── worker in its sandbox
 ```
 
-- **The lead talks to capataz over MCP.** Any agent that supports MCP can lead,
-  and capataz needs no model of its own.
-- **capataz talks to workers over ACP.** `crisol acp <agent>` already serves
+- **The lead talks to cedalion over MCP.** Any agent that supports MCP can lead,
+  and cedalion needs no model of its own.
+- **cedalion talks to workers over ACP.** `crisol acp <agent>` already serves
   Claude, Copilot, Kiro, Lumo, Mistral and OpenCode this way, so one client
   covers all of them.
-- **crisol owns sandboxes and logins.** capataz never reads or stores a
+- **crisol owns sandboxes and logins.** cedalion never reads or stores a
   credential. Running a worker without crisol is possible, but only if you
-  configure it.
+  ask for it and accept the risks.
 - **Workers do not touch your working copy.** They work in a separate clone, and
   you or the lead decide what to bring back. A clone, not a Git worktree: a
   worktree points to the main repository, which the sandbox cannot see.
-- **Settings are read only from `~/.config/capataz/config.toml`**, never from the
+- **Settings are read only from `~/.config/cedalion/config.toml`**, never from the
   project, because workers can write there. This is crisol's rule too.
 - **Checks run in the worker's sandbox.** Tests written by a worker are
   untrusted code.
 
-capataz uses `github.com/coder/acp-go-sdk`, and Bubble Tea for the screen. To evaluate later:
+cedalion uses `github.com/coder/acp-go-sdk`, and Bubble Tea for the screen. To evaluate later:
 `github.com/modelcontextprotocol/go-sdk` and `github.com/BurntSushi/toml`.
 
 ## Milestones
 
 ### v0.1.0: one worker, by hand
 
-- `capataz workers` lists the agents crisol offers.
-- `capataz run <worker> "<task>"` runs one task in a separate clone, streams
+- `cedalion workers` lists the agents crisol offers.
+- `cedalion run <worker> "<task>"` runs one task in a separate clone, streams
   progress, and ends with the branch and a summary of the changes.
-- `capataz` opens a full screen that shows the worker's text, commands, output
-  and edits as they happen. Later tasks continue from the last result.
-- `capataz doctor` checks Git, crisol and its version.
+- `cedalion` opens a full screen that shows the worker's text, commands, output
+  and edits as they happen. Later tasks continue from the last result. It also
+  lists sandboxes and blocked connections.
+- `cedalion doctor` checks Git, crisol and its version.
 - Ctrl-C and a time limit stop the worker cleanly.
 
 Done when: a real task completes with two different workers, and your working
@@ -49,12 +50,12 @@ copy is unchanged.
 
 ### v0.2.0: a lead that delegates
 
-- `capataz mcp` serves the tools above, one worker at a time.
+- `cedalion mcp` serves the tools above, one worker at a time.
 - `delegate` returns a task id at once, and the lead asks for the result. MCP
   clients limit how long a tool call can take: Claude Code, for example, ends a
   call to a local server after 30 minutes without progress.
-- `capataz setup claude` registers the server, after showing the change.
-- Tasks and their logs are kept in `~/.local/state/capataz`.
+- `cedalion setup claude` registers the server, after showing the change.
+- Tasks and their logs are kept in `~/.local/state/cedalion`.
 
 Done when: Claude Code hands a task to a different agent and uses the result.
 
@@ -63,13 +64,13 @@ Done when: Claude Code hands a task to a different agent and uses the result.
 - Check commands for each project, set in your own configuration.
 - `result` includes the diff and the outcome of the checks.
 - The lead can send a task back to the same worker session with corrections.
-- `capataz apply <task>` and `capataz discard <task>`.
+- `cedalion apply <task>` and `cedalion discard <task>`.
 
 Needs from crisol: a way to run a command in an existing sandbox.
 
 ### v0.4.0: one list of agents and models
 
-- `capataz workers` also lists models, including Ollama's through OpenCode.
+- `cedalion workers` also lists models, including Ollama's through OpenCode.
 - Notes in the configuration tell the lead what each worker is good at.
 - When a worker reaches its usage limit, the lead is told so it can choose
   another.
@@ -92,7 +93,7 @@ notarized, and at least two people other than the author use it.
    the README must say so. Claude is covered [below](#claude-subscriptions); the
    others are still to check.
 2. **Refilling a folder.** Confirm with the real crisol that a sandbox sees the
-   new files after capataz refills its folder.
+   new files after cedalion refills its folder.
 
 ### Decided
 
@@ -100,11 +101,16 @@ notarized, and at least two people other than the author use it.
   new sandbox takes only about 5 seconds (measured on 2026-12-29 with crisol
   0.1.2 and the image already downloaded), but most workers would need a new
   login in each one.
-- **The sandbox is stopped before capataz fills or reads the folder**, so that
+- **The sandbox is stopped before cedalion fills or reads the folder**, so that
   nothing left running inside can change it meanwhile.
 - **Git never reads the worker's repository on your computer**, because its
-  settings can run commands. capataz compares the files with its own repository.
-- **Permission requests are allowed**, because every worker runs in a sandbox.
+  settings can run commands. cedalion compares the files with its own repository.
+- **Permission requests are allowed in a sandbox.** Without one, the user answers
+  each of them, and plain text mode refuses them.
+- **Unsaved work is rescued** before a folder is refilled: as a branch, or moved
+  aside if that fails.
+- **cedalion calls sbx directly** to list and stop sandboxes and to answer blocked
+  connections, so that the user needs one tool. Creating them stays with crisol.
 
 ### Claude subscriptions
 
@@ -124,7 +130,7 @@ Checked on 2026-12-29. This is our reading, not legal advice.
   as routing requests on your behalf. Using the ACP adapter, instead of Claude
   Code itself, makes this less certain.
 
-So capataz:
+So cedalion:
 
 - never offers, reads, stores or forwards a Claude login; you sign in through
   Anthropic's own flow
@@ -154,11 +160,11 @@ version may break things and a patch version may not.
 3. Run the *macOS* workflow by hand on `main`. It also runs on tags, but does not
    block the release.
 4. Tag a candidate:
-   `git tag -a v0.N.0-rc.1 -m "capataz v0.N.0-rc.1" && git push origin v0.N.0-rc.1`
+   `git tag -a v0.N.0-rc.1 -m "cedalion v0.N.0-rc.1" && git push origin v0.N.0-rc.1`
 5. Download it from the release page and try the milestone's "done when".
 6. Tag `v0.N.0` in the same way. The workflow runs the tests, publishes the
    release and updates `chispero-labs/homebrew-tap`.
-7. Check it: `brew update && brew upgrade capataz && capataz version`.
+7. Check it: `brew update && brew upgrade cedalion && cedalion version`.
 
 If a release is broken, fix it and release the next patch. Never move or reuse a
 tag: Homebrew verifies checksums.
@@ -169,5 +175,5 @@ tag: Homebrew verifies checksums.
       token with *Contents: write* on `homebrew-tap` only.
 - [ ] Protect `main` (require CI) and `v*` tags on GitHub.
 - [ ] Tag `v0.1.0-rc.1`. It tests everything except the push to the tap.
-- [ ] Add capataz to the table in the tap's README.
+- [ ] Add cedalion to the table in the tap's README.
 - [ ] Add install instructions to this README, and remove "Not usable yet".

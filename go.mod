@@ -1,4 +1,4 @@
-module github.com/chispero-labs/capataz
+module github.com/chispero-labs/cedalion
 
 go 1.27
 

@@ -8,7 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/chispero-labs/capataz/internal/worker"
+	"github.com/chispero-labs/cedalion/internal/worker"
 )
 
 // Only the terminal's own 16 colors, so that they fit light and dark themes.
@@ -110,7 +110,7 @@ func block(lines []line, width, limit int, all bool) []string {
 		out = append(out, bar+text)
 	}
 	if hidden > 0 {
-		out = append(out, bar+dim.Render(fmt.Sprintf("… %d more lines (ctrl+o)", hidden)))
+		out = append(out, bar+dim.Render(fmt.Sprintf("… %d more lines (/details)", hidden)))
 	}
 	return out
 }
@@ -131,6 +131,37 @@ func patchView(patch string, width int, all bool) string {
 		}
 	}
 	return strings.Join(block(lines, width, resultLines, all), "\n")
+}
+
+// questionView shows a whole action, with long lines wrapped instead of cut.
+func questionView(q worker.Question, width int) string {
+	t := q.Tool
+	title := t.Title
+	if t.Command != "" {
+		title = "$ " + t.Command
+	}
+	out := []string{bold.Render(ansi.Hardwrap(tabs(title), width-2, true))}
+	for _, d := range t.Diffs {
+		out = append(out, cyan.Render(ansi.Hardwrap(d.Path, width-2, true)))
+		for _, l := range diffLines(d.Old, d.New) {
+			text := ansi.Hardwrap(string(l.op)+" "+tabs(l.text), width-2, true)
+			switch l.op {
+			case '+':
+				text = green.Render(text)
+			case '-':
+				text = red.Render(text)
+			}
+			out = append(out, text)
+		}
+	}
+	if t.Output != "" {
+		out = append(out, dim.Render(ansi.Hardwrap(tabs(t.Output), width-2, true)))
+	}
+	return lipgloss.NewStyle().PaddingLeft(2).Render(strings.Join(out, "\n"))
+}
+
+func pad(s string, width int) string {
+	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
 }
 
 func planView(p worker.Plan, width int) string {

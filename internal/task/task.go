@@ -8,12 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
-	"github.com/chispero-labs/capataz/internal/crisol"
-	"github.com/chispero-labs/capataz/internal/worker"
-	"github.com/chispero-labs/capataz/internal/workspace"
+	"github.com/chispero-labs/cedalion/internal/crisol"
+	"github.com/chispero-labs/cedalion/internal/worker"
+	"github.com/chispero-labs/cedalion/internal/workspace"
 )
 
 // Request describes a task.
@@ -25,6 +26,11 @@ type Request struct {
 	// Previous is the result that this task continues. Nil starts from the
 	// user's last commit.
 	Previous *Result
+	// NoSandbox runs the agent directly on this computer. It can then do
+	// everything the user can. Ask answers its requests for permission; nil
+	// refuses them.
+	NoSandbox bool
+	Ask       func(context.Context, worker.Question) string
 }
 
 // Result is what a worker changed.
@@ -36,20 +42,35 @@ type Result struct {
 
 // Besides the events of package worker, Run reports these.
 type (
-	// Phase says what capataz itself is doing.
+	// Phase says what cedalion itself is doing.
 	Phase string
 	// Notice is something that the user should know.
 	Notice string
+	// Folder is where the worker works.
+	Folder string
 )
 
 // Run does the task. It returns a result, even together with an error, when
 // there is work to keep. When ctx ends, it stops the worker and saves its work.
 func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) {
-	w, err := workspace.Open(r.Dir, r.Worker)
+	stop := func(folder string) error { return crisol.Stop(r.Worker, folder) }
+	command := func(folder string) (*exec.Cmd, error) { return crisol.ACP(r.Worker, folder), nil }
+	key := r.Worker
+	if r.NoSandbox {
+		stop = func(string) error { return nil }
+		command = func(folder string) (*exec.Cmd, error) { return localCommand(r.Worker, folder) }
+		key += "-no-sandbox" // never the folder that a sandbox shares
+	}
+	w, err := workspace.Open(r.Dir, key)
 	if err != nil {
 		return nil, err
 	}
 	defer w.Close()
+	cmd, err := command(w.Folder)
+	if err != nil {
+		return nil, err
+	}
+	emit(Folder(w.Folder))
 	ctx, cancel := context.WithTimeoutCause(ctx, r.Timeout, fmt.Errorf("stopped after %s", r.Timeout))
 	defer cancel()
 
@@ -66,10 +87,13 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 
 	emit(Phase("Preparing a copy of the project"))
 	// Processes from the last task may still be running in the sandbox.
-	if err := crisol.Stop(r.Worker, w.Folder); err != nil {
+	if err := stop(w.Folder); err != nil {
 		return nil, err
 	}
-	if err := w.Fill(from); err != nil {
+	if err := rescue(w, r.Worker, emit); err != nil {
+		return nil, err
+	}
+	if err := w.Fill(from, r.Task); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
@@ -83,16 +107,27 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 	}
 	defer log.Close()
 	var last []string
-	workErr := worker.Run(ctx, crisol.ACP(r.Worker, w.Folder), w.Folder, prompt, func(event any) {
+	var ask func(worker.Question) string
+	if r.NoSandbox {
+		ask = func(q worker.Question) string {
+			if r.Ask == nil {
+				return ""
+			}
+			return r.Ask(ctx, q)
+		}
+	}
+	workErr := worker.Run(ctx, cmd, w.Folder, prompt, func(event any) {
 		if line, ok := event.(worker.Log); ok {
 			fmt.Fprintln(log, line)
 			last = append(last[max(0, len(last)-9):], string(line))
 		}
 		emit(event)
-	})
+	}, ask)
 	switch {
+	case errors.Is(workErr, worker.ErrSignIn) && r.NoSandbox:
+		return nil, fmt.Errorf("%w; open %s yourself and sign in there", workErr, r.Worker)
 	case errors.Is(workErr, worker.ErrSignIn):
-		return nil, fmt.Errorf("%s is not signed in; run: crisol login %[1]s '%s'", r.Worker,
+		return nil, fmt.Errorf("%w; run: crisol login %s '%s'", workErr, r.Worker,
 			strings.ReplaceAll(w.Folder, "'", `'\''`))
 	case workErr != nil && ctx.Err() == nil && len(last) > 0:
 		workErr = fmt.Errorf("%w\n\nLast messages (all in %s):\n  %s", workErr, w.Log, strings.Join(last, "\n  "))
@@ -100,7 +135,7 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 
 	// Save what there is, even if the worker did not finish.
 	emit(Phase("Saving the result"))
-	if err := crisol.Stop(r.Worker, w.Folder); err != nil {
+	if err := stop(w.Folder); err != nil {
 		return nil, errors.Join(workErr, notSaved(w, err))
 	}
 	result := &Result{Task: r.Task, Branch: branchName(r.Task)}
@@ -108,12 +143,52 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 	if err != nil {
 		return nil, errors.Join(workErr, notSaved(w, err))
 	}
-	if changes == nil {
+	if n := len(changes.Ignored); n > 0 {
+		names := strings.Join(changes.Ignored[:min(n, 4)], ", ")
+		if n > 4 {
+			names += fmt.Sprintf(" and %d more", n-4)
+		}
+		emit(Notice(worker.Clean("Not saved, because Git ignores them: " + names + ". They stay in " + w.Folder + " until this worker's next task.")))
+	}
+	if changes.Summary == "" {
 		result.Branch = ""
 	} else {
 		result.Summary, result.Diff = worker.Clean(changes.Summary), worker.Clean(changes.Diff)
 	}
 	return result, workErr
+}
+
+// rescue saves work that an earlier task left behind, before it is replaced.
+func rescue(w *workspace.Workspace, name string, emit func(any)) error {
+	task, found, known, err := w.Unsaved()
+	if err != nil || !found {
+		return err
+	}
+	if known {
+		branch := branchName("recovered " + task)
+		changes, err := w.Save(branch, message("Recovered: "+task, name))
+		if err == nil {
+			if changes.Summary != "" {
+				emit(Notice("An earlier task ended before its work was saved. It is now in the branch " + branch + "."))
+			}
+			return nil
+		}
+	}
+	dir, err := w.SetAside()
+	if err != nil {
+		return fmt.Errorf("%s has unsaved work that could not be moved: %w", w.Folder, err)
+	}
+	emit(Notice("Files from an earlier task were not saved as a branch. They are now in " + dir + "."))
+	return nil
+}
+
+// FolderFor returns the folder where a worker works on the project in dir.
+func FolderFor(dir, worker string) (string, error) {
+	w, err := workspace.Open(dir, worker)
+	if err != nil {
+		return "", err
+	}
+	return w.Folder, w.Close()
 }
 
 func notSaved(w *workspace.Workspace, err error) error {
@@ -135,7 +210,7 @@ func branchName(task string) string {
 	}
 	id := make([]byte, 3)
 	_, _ = rand.Read(id) // never fails
-	return "capataz/" + strings.TrimPrefix(strings.Trim(slug.String(), "-")+"-"+hex.EncodeToString(id), "-")
+	return "cedalion/" + strings.TrimPrefix(strings.Trim(slug.String(), "-")+"-"+hex.EncodeToString(id), "-")
 }
 
 func message(task, worker string) string {
@@ -146,5 +221,5 @@ func message(task, worker string) string {
 	if more {
 		subject += "\n\n" + task
 	}
-	return subject + "\n\nCapataz-Worker: " + worker
+	return subject + "\n\nCedalion-Worker: " + worker
 }

@@ -1,0 +1,173 @@
+// Package site shows and controls all sandboxes, through sbx and crisol, so
+// that the user does not need those tools at hand.
+package site
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/chispero-labs/cedalion/internal/worker"
+)
+
+// State is everything on the site.
+type State struct {
+	Sandboxes []Sandbox
+	Approvals []Approval
+}
+
+// Sandbox is one sbx sandbox.
+type Sandbox struct {
+	Name, Agent, Status, Folder string
+	Crisol                      bool // made by crisol, or by cedalion through it
+}
+
+// Approval is a blocked connection that the user can allow.
+type Approval struct {
+	ID, Sandbox, Title, Detail string
+	Options                    []Option
+}
+
+// Option is one of the answers that sbx offers.
+type Option struct{ ID, Label string }
+
+// Site runs the commands. Workers are crisol's agents.
+type Site struct{ Workers []string }
+
+// Load lists the sandboxes and the pending approvals.
+func (s Site) Load() (State, error) {
+	out, err := sbx("ls", "--json")
+	if err != nil {
+		return State{}, err
+	}
+	var list []struct {
+		Name, Agent, Status string
+		Workspaces          []string
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return State{}, fmt.Errorf("unexpected output from sbx ls: %w", err)
+	}
+	var state State
+	for _, b := range list {
+		box := Sandbox{Name: worker.Clean(b.Name), Agent: worker.Clean(b.Agent), Status: worker.Clean(b.Status)}
+		if len(b.Workspaces) > 0 {
+			box.Folder = b.Workspaces[0]
+		}
+		// sbx only knows the kit, which several of crisol's agents share.
+		if rest, ok := strings.CutPrefix(b.Name, "crisol-"); ok {
+			box.Crisol = true
+			best := ""
+			for _, w := range s.Workers {
+				if strings.HasPrefix(rest, w+"-") && len(w) > len(best) {
+					best = w
+				}
+			}
+			if best != "" {
+				box.Agent = best
+			}
+		}
+		state.Sandboxes = append(state.Sandboxes, box)
+	}
+	slices.SortStableFunc(state.Sandboxes, func(a, b Sandbox) int { return rank(a) - rank(b) })
+	// The JSON form of this command is not documented, but its table is.
+	table, err := sbx("policy", "approval", "ls")
+	state.Approvals = parseApprovals(table)
+	return state, err
+}
+
+func rank(b Sandbox) int {
+	if b.Status == "running" {
+		return 0
+	}
+	return 1
+}
+
+// Stop stops a sandbox and keeps its contents.
+func (Site) Stop(name string) error {
+	_, err := sbx("stop", name)
+	return err
+}
+
+// Remove deletes a sandbox, and what is kept only inside it.
+func (Site) Remove(name string) error {
+	_, err := sbx("rm", "--force", name)
+	return err
+}
+
+// Answer responds to an approval with one of its options.
+func (Site) Answer(id, option string) error {
+	_, err := sbx("policy", "approval", "respond", id, "--option", option)
+	return err
+}
+
+// Login returns a command that signs an agent in. It needs the terminal.
+func (Site) Login(agent, folder string) *exec.Cmd {
+	return exec.Command("crisol", "login", agent, folder)
+}
+
+// parseApprovals reads the table from sbx policy approval ls. Its columns start
+// below their titles.
+func parseApprovals(table string) []Approval {
+	lines := strings.Split(table, "\n")
+	for len(lines) > 0 && !strings.HasPrefix(lines[0], "APPROVAL ") {
+		lines = lines[1:]
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	var starts []int
+	for _, title := range []string{"APPROVAL", "SANDBOX", "TITLE", "DETAIL", "OPTIONS"} {
+		i := strings.Index(lines[0], title)
+		if i < 0 {
+			return nil
+		}
+		starts = append(starts, i)
+	}
+	var out []Approval
+	for _, l := range lines[1:] {
+		r := []rune(l)
+		cell := func(i int) string {
+			start, end := min(starts[i], len(r)), len(r)
+			if i+1 < len(starts) {
+				end = min(starts[i+1], len(r))
+			}
+			return worker.Clean(strings.TrimSpace(string(r[start:end])))
+		}
+		a := Approval{ID: cell(0), Sandbox: cell(1), Title: cell(2), Detail: cell(3)}
+		for o := range strings.SplitSeq(cell(4), "), ") { // allow (Allow), dismiss (Dismiss)
+			id, label, ok := strings.Cut(strings.TrimSuffix(o, ")"), " (")
+			if ok && id != "" {
+				a.Options = append(a.Options, Option{id, label})
+			}
+		}
+		if a.ID != "" && !strings.ContainsAny(a.ID, " ") && len(a.Options) > 0 {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func sbx(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "sbx", append([]string{"--no-input"}, args...)...).Output()
+	var exit *exec.ExitError
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		err = errors.New("sbx is not installed; run: cedalion doctor")
+	case ctx.Err() != nil:
+		err = fmt.Errorf("sbx %s did not answer", args[0])
+	case errors.As(err, &exit) && len(exit.Stderr) > 0:
+		err = fmt.Errorf("sbx %s: %s", args[0], worker.Clean(strings.TrimSpace(string(exit.Stderr))))
+	}
+	if !utf8.Valid(out) {
+		out = []byte(strings.ToValidUTF8(string(out), "?"))
+	}
+	return string(out), err
+}

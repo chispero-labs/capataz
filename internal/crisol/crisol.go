@@ -43,7 +43,7 @@ func CheckVersion(v string) error {
 	for i := range want {
 		if got[i] != want[i] {
 			if got[i] < want[i] {
-				return fmt.Errorf("capataz needs crisol %s or later", MinVersion)
+				return fmt.Errorf("cedalion needs crisol %s or later", MinVersion)
 			}
 			return nil
 		}

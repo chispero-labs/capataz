@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/chispero-labs/capataz/internal/task"
-	"github.com/chispero-labs/capataz/internal/worker"
+	"github.com/chispero-labs/cedalion/internal/task"
+	"github.com/chispero-labs/cedalion/internal/worker"
 )
 
 // Plain returns a function that writes events as simple text, for scripts and
@@ -24,9 +24,9 @@ func Plain(out io.Writer) func(event any) {
 	return func(event any) {
 		switch e := event.(type) {
 		case task.Phase:
-			print("capataz: %s", e)
+			print("cedalion: %s", e)
 		case task.Notice:
-			print("capataz: %s", e)
+			print("cedalion: %s", e)
 		case worker.Text:
 			if !e.Thought && e.Text != "" {
 				fmt.Fprint(out, e.Text)

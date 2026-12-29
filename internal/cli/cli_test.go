@@ -17,7 +17,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"no arguments", nil, 0, "Usage:", ""},
 		{"help", []string{"help"}, 0, "Usage:", ""},
-		{"version", []string{"version"}, 0, "capataz 1.2.3", ""},
+		{"version", []string{"version"}, 0, "cedalion 1.2.3", ""},
 		{"unknown", []string{"nope"}, 2, "", `unknown command "nope"`},
 		{"extra argument", []string{"workers", "now"}, 2, "", `unexpected argument "now"`},
 	}
@@ -47,7 +47,7 @@ func TestWorkersAndDoctor(t *testing.T) {
 		{"doctor", "doctor", git, `[ "$1" != version ] || echo crisol 0.1.2`, 0, "ok     crisol 0.1.2\nok     crisol doctor\n", ""},
 		{"doctor without git", "doctor", "", "echo crisol 0.1.2", 1, "FAILED git: git is not installed", "some checks failed"},
 		{"doctor without crisol", "doctor", git, "", 1, "FAILED crisol: crisol is not installed", "some checks failed"},
-		{"doctor with an old crisol", "doctor", git, "echo crisol 0.1.0", 1, "FAILED crisol 0.1.0: capataz needs", "some checks failed"},
+		{"doctor with an old crisol", "doctor", git, "echo crisol 0.1.0", 1, "FAILED crisol 0.1.0: cedalion needs", "some checks failed"},
 		{"doctor when crisol is not ready", "doctor", git,
 			`[ "$1" = version ] && echo crisol 0.1.2 && exit; echo "FAILED sbx"; echo "try: sbx login"; exit 1`,
 			1, "       FAILED sbx\n       try: sbx login\n", "some checks failed"},

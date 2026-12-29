@@ -21,11 +21,13 @@ var ErrSignIn = errors.New("the worker is not signed in")
 // seconds, so wait a little longer.
 const grace = 15 * time.Second
 
-// Run starts cmd, which must run its agent in a sandbox because Run allows
-// everything the agent asks for. It gives the agent one task in folder, and
-// reports its progress to emit, one event at a time. When ctx ends, it asks the
-// agent to stop.
-func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(event any)) error {
+// Run starts cmd and gives its agent one task in folder. It reports progress to
+// emit, one event at a time. When ctx ends, it asks the agent to stop.
+//
+// ask answers the agent's requests for permission with the ID of an option, or
+// "" to refuse. If ask is nil, Run allows everything, so cmd must run the agent
+// in a sandbox.
+func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(event any), ask func(Question) string) error {
 	events := &emitter{send: emit}
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -37,7 +39,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 	}
 	defer stdout.Close()
 	cmd.Stdout, cmd.Stderr = stdoutWriter, &lines{emitter: events}
-	// A separate group, so that Ctrl-C reaches capataz first and the agent can
+	// A separate group, so that Ctrl-C reaches cedalion first and the agent can
 	// stop in its own time.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
@@ -53,11 +55,11 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 		close(exited)
 	}()
 
-	conn := acp.NewClientSideConnection(&client{events, folder, map[string]*Tool{}}, in, stdout)
+	conn := acp.NewClientSideConnection(&client{emitter: events, folder: folder, ask: ask, tools: map[string]*Tool{}}, in, stdout)
 	conn.SetLogger(slog.New(slog.DiscardHandler))
 	session := make(chan acp.SessionId, 1)
 	done := make(chan error, 1)
-	go func() { done <- converse(context.WithoutCancel(ctx), conn, folder, task, session) }()
+	go func() { done <- converse(context.WithoutCancel(ctx), conn, folder, task, ask != nil, session) }()
 
 	select {
 	case err = <-done:
@@ -82,6 +84,10 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-exited
 	}
+	if ask != nil {
+		// No sandbox ends what the agent left running.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var request *acp.RequestError
 	switch {
 	case err == nil || ctx.Err() != nil:
@@ -95,7 +101,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, emit func(even
 	}
 }
 
-func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task string, session chan<- acp.SessionId) error {
+func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task string, asks bool, session chan<- acp.SessionId) error {
 	// No capabilities: files and terminals belong in the sandbox.
 	_, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
@@ -104,6 +110,16 @@ func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task 
 	s, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: folder, McpServers: []acp.McpServer{}})
 	if err != nil {
 		return err
+	}
+	if asks && s.Modes != nil && s.Modes.CurrentModeId != "default" {
+		// The user's settings may tell the agent not to ask.
+		for _, m := range s.Modes.AvailableModes {
+			if m.Id == "default" {
+				if _, err := conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: s.SessionId, ModeId: m.Id}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	session <- s.SessionId
 	r, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: s.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(task)}})

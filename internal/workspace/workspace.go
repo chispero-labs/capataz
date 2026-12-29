@@ -10,6 +10,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Workspace is one worker's folder for one project. It is used again for every
@@ -26,9 +28,17 @@ type Workspace struct {
 	Folder string // the copy that the worker sees
 	Repo   string // the user's repository
 	Log    string // a file for technical details of the last task
+	root   string // holds everything here except the user's repository
 	store  string
-	base   string // the commit that the copy was made from
+	record record
 	lock   *os.File
+}
+
+// record remembers what is in the folder, even if cedalion is killed.
+type record struct {
+	Task  string
+	Base  string // the commit that the copy was made from
+	Saved bool
 }
 
 // Open finds the repository that contains dir and reserves the worker's folder
@@ -51,6 +61,7 @@ func Open(dir, worker string) (*Workspace, error) {
 		// The last part is the project's name, because crisol ls shows it.
 		Folder: filepath.Join(root, "files", filepath.Base(repo)),
 		Repo:   repo,
+		root:   root,
 		Log:    filepath.Join(root, "log"),
 		store:  filepath.Join(root, "store.git"),
 	}
@@ -84,9 +95,65 @@ func (w *Workspace) Dirty() (bool, error) {
 	return out != "", err
 }
 
+// Unsaved returns the task whose work is still only in the folder, because
+// cedalion was killed or could not save it. known is false if there are files,
+// but no record of where they came from.
+func (w *Workspace) Unsaved() (task string, found, known bool, err error) {
+	entries, err := os.ReadDir(w.Folder)
+	if err != nil || len(entries) == 0 {
+		return "", false, false, err
+	}
+	b, err := os.ReadFile(w.recordFile())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", false, false, err
+	}
+	w.record = record{}
+	if json.Unmarshal(b, &w.record) != nil || w.record.Base == "" {
+		return "", true, false, nil
+	}
+	return w.record.Task, !w.record.Saved, true, nil
+}
+
+// SetAside moves the folder's contents somewhere that no task will delete.
+func (w *Workspace) SetAside() (string, error) {
+	// Nobody should run Git with the worker's settings there.
+	if err := removeRepositories(w.Folder); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(w.root, "unsaved-"+time.Now().Format("20060102-150405")+"-")
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(w.Folder)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if err := os.Rename(filepath.Join(w.Folder, e.Name()), filepath.Join(dir, e.Name())); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+func (w *Workspace) recordFile() string { return filepath.Join(w.root, "task.json") }
+
+func (w *Workspace) writeRecord() error {
+	b, err := json.Marshal(w.record)
+	if err != nil {
+		return err
+	}
+	tmp := w.recordFile() + ".new"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, w.recordFile())
+}
+
 // Fill replaces the folder's contents with a new clone of a branch, or of the
-// last commit if branch is empty. The worker's sandbox must be stopped.
-func (w *Workspace) Fill(branch string) error {
+// last commit if branch is empty, for a task. The worker's sandbox must be
+// stopped. Check Unsaved first.
+func (w *Workspace) Fill(branch, task string) error {
 	// Keep the folder itself, because the sandbox shares it.
 	if err := empty(w.Folder); err != nil {
 		return err
@@ -103,17 +170,22 @@ func (w *Workspace) Fill(branch string) error {
 	if _, err := git(w.Folder, isolated, "remote", "remove", "origin"); err != nil {
 		return err
 	}
-	var err error
-	w.base, err = git(w.Folder, isolated, "rev-parse", "HEAD")
-	return err
+	base, err := git(w.Folder, isolated, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	w.record = record{Task: task, Base: base}
+	return w.writeRecord()
 }
 
 // Changes describes a saved result.
-type Changes struct{ Summary, Diff string }
+type Changes struct {
+	Summary, Diff string   // empty when nothing changed
+	Ignored       []string // files that were not saved, because Git ignores them
+}
 
 // Save commits the folder's files to a new branch in the user's repository. If
-// nothing changed, it makes no branch and returns nil. The worker's sandbox
-// must be stopped.
+// nothing changed, it makes no branch. The worker's sandbox must be stopped.
 func (w *Workspace) Save(branch, message string) (*Changes, error) {
 	// Git would enter these repositories and obey their configuration. Without
 	// them, their files are saved like any others.
@@ -126,7 +198,7 @@ func (w *Workspace) Save(branch, message string) (*Changes, error) {
 	store := func(args ...string) (string, error) {
 		return git(w.Folder, isolated, append([]string{"--git-dir=" + w.store, "--work-tree=" + w.Folder}, args...)...)
 	}
-	if _, err := store("read-tree", w.base); err != nil {
+	if _, err := store("read-tree", w.record.Base); err != nil {
 		return nil, err
 	}
 	if _, err := store("add", "--all", "."); err != nil {
@@ -136,19 +208,26 @@ func (w *Workspace) Save(branch, message string) (*Changes, error) {
 	if err != nil {
 		return nil, err
 	}
-	summary, err := store("diff", "--stat=80", "--summary", w.base, tree)
-	if err != nil || summary == "" {
-		return nil, err
-	}
-	diff, err := store("diff", w.base, tree)
+	ignored, err := store("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
 		return nil, err
 	}
-	name, email := w.config("user.name", "capataz"), w.config("user.email", "capataz@localhost")
+	c := &Changes{Ignored: strings.FieldsFunc(ignored, func(r rune) bool { return r == 0 })}
+	if c.Summary, err = store("diff", "--stat=80", "--summary", w.record.Base, tree); err != nil {
+		return nil, err
+	}
+	if c.Summary == "" {
+		w.record.Saved = true
+		return c, w.writeRecord()
+	}
+	if c.Diff, err = store("diff", w.record.Base, tree); err != nil {
+		return nil, err
+	}
+	name, email := w.config("user.name", "cedalion"), w.config("user.email", "cedalion@localhost")
 	commit, err := git(w.Folder, append([]string{
 		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email,
 		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + email,
-	}, isolated...), "--git-dir="+w.store, "commit-tree", tree, "-p", w.base, "-m", message)
+	}, isolated...), "--git-dir="+w.store, "commit-tree", tree, "-p", w.record.Base, "-m", message)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +239,8 @@ func (w *Workspace) Save(branch, message string) (*Changes, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Changes{Summary: summary, Diff: diff}, nil
+	w.record.Saved = true
+	return c, w.writeRecord()
 }
 
 // createStore makes an empty repository that borrows the user's objects.
@@ -243,13 +323,13 @@ func remove(path string) error {
 
 func stateDir() (string, error) {
 	if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "capataz"), nil
+		return filepath.Join(d, "cedalion"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "state", "capataz"), nil
+	return filepath.Join(home, ".local", "state", "cedalion"), nil
 }
 
 // isolated makes Git ignore the user's settings, whose filters and hooks could
@@ -260,7 +340,7 @@ func git(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	for _, e := range os.Environ() {
-		// Such as GIT_DIR, which Git sets when it runs capataz from a hook.
+		// Such as GIT_DIR, which Git sets when it runs cedalion from a hook.
 		if !strings.HasPrefix(e, "GIT_") {
 			cmd.Env = append(cmd.Env, e)
 		}

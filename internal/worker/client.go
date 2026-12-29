@@ -13,11 +13,17 @@ import (
 type client struct {
 	*emitter
 	folder string
+	ask    func(Question) string
+	mu     sync.Mutex
 	tools  map[string]*Tool // by id
 }
 
-// RequestPermission allows the action once. The sandbox is the boundary.
+// RequestPermission asks the user, or allows the action once if there is a
+// sandbox, which is the boundary then.
 func (c *client) RequestPermission(_ context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	if c.ask != nil {
+		return c.askUser(r), nil
+	}
 	for _, kind := range []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways} {
 		for _, o := range r.Options {
 			if o.Kind == kind {
@@ -30,7 +36,35 @@ func (c *client) RequestPermission(_ context.Context, r acp.RequestPermissionReq
 		Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
 }
 
+func (c *client) askUser(r acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+	c.mu.Lock()
+	q := Question{Tool: Tool{ID: string(r.ToolCall.ToolCallId)}}
+	if t := c.tools[q.Tool.ID]; t != nil {
+		q.Tool = *t
+	}
+	c.mu.Unlock()
+	q.Tool.merge(&acp.SessionToolCallUpdate{Title: r.ToolCall.Title, RawInput: r.ToolCall.RawInput, Content: r.ToolCall.Content}, c.folder)
+	reject := ""
+	for _, o := range r.Options {
+		q.Options = append(q.Options, Option{ID: string(o.OptionId), Label: Clean(o.Name)})
+		if o.Kind == acp.PermissionOptionKindRejectOnce {
+			reject = string(o.OptionId)
+		}
+	}
+	id := c.ask(q)
+	if id == "" {
+		id = reject
+	}
+	if id == "" {
+		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}
+	}
+	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
+		Selected: &acp.RequestPermissionOutcomeSelected{OptionId: acp.PermissionOptionId(id)}}}
+}
+
 func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch u := n.Update; {
 	case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
 		c.emit(Text{Text: Clean(u.AgentMessageChunk.Content.Text.Text)})

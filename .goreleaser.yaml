@@ -6,7 +6,7 @@ before:
     - go test ./...
 
 builds:
-  - main: ./cmd/capataz
+  - main: ./cmd/cedalion
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Version }}"]
@@ -21,13 +21,13 @@ checksum:
   name_template: checksums.txt
 
 homebrew_casks:
-  - name: capataz
-    binaries: [capataz]
+  - name: cedalion
+    binaries: [cedalion]
     repository:
       owner: chispero-labs
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    homepage: https://github.com/chispero-labs/capataz
+    homepage: https://github.com/chispero-labs/cedalion
     description: Direct a crew of coding agents
     skip_upload: auto # keep pre-releases out of the tap
     hooks:
@@ -36,5 +36,5 @@ homebrew_casks:
         # Remove once releases are signed and notarized.
         install_steps: |
           on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/capataz"]
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cedalion"]
           end

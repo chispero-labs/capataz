@@ -33,6 +33,15 @@ type (
 	Log string
 )
 
+// Question is a request for permission.
+type Question struct {
+	Tool    Tool
+	Options []Option
+}
+
+// Option is one possible answer to a Question.
+type Option struct{ ID, Label string }
+
 // Diff is a change to one file. Old is empty for a new file.
 type Diff struct{ Path, Old, New string }
 

@@ -5,18 +5,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/chispero-labs/capataz/internal/task"
-	"github.com/chispero-labs/capataz/internal/worker"
+	"github.com/chispero-labs/cedalion/internal/site"
+	"github.com/chispero-labs/cedalion/internal/task"
+	"github.com/chispero-labs/cedalion/internal/worker"
 )
 
 // Options say what the screen starts with.
@@ -25,7 +26,10 @@ type Options struct {
 	Workers []string
 	Request task.Request // Task may be empty, to ask for it
 	// Run does a task. It is task.Run, except in tests.
-	Run func(context.Context, task.Request, func(event any)) (*task.Result, error)
+	Run  func(context.Context, task.Request, func(event any)) (*task.Result, error)
+	Site Controller
+	// Folder returns the folder of a worker's sandbox for the project.
+	Folder func(dir, worker string) (string, error)
 }
 
 // Outcome is what is left when the user closes the screen.
@@ -36,15 +40,17 @@ type Outcome struct {
 
 var errStopped = errors.New("stopped by you")
 
-// chores is what a foreman's crew does while you wait.
-var chores = []string{"Mixing mortar", "Laying bricks", "Reading the blueprint", "Checking the level",
-	"Measuring twice", "Raising the scaffold", "Tightening bolts", "Sweeping the site", "Unrolling cable"}
-
 type (
 	eventsMsg []any
+	tickMsg   struct{}
 	doneMsg   struct {
 		result *task.Result
 		err    error
+	}
+	// questionMsg waits for an answer: the ID of an option, or "" to refuse.
+	questionMsg struct {
+		worker.Question
+		answer chan string
 	}
 )
 
@@ -71,14 +77,28 @@ type model struct {
 	running bool
 	started time.Time
 	steps   int
-	phase   string // what capataz is doing; empty while the worker works
+	phase   string // what cedalion is doing; empty while the worker works
 	detail  string
 	stop    context.CancelCauseFunc
 	events  chan any
 
+	folder string // where the worker works
+	frame  int    // counts time for the animation
+	since  int    // the frame in which the mood changed
+	mood   mood
+
+	dialogs  []*dialog // the last one is on top
+	question *dialog   // the worker's open question, if any
+	menu     int       // the selected command while typing one
+
+	site      site.State
+	siteErr   error
+	siteKnown bool
+	loading   bool
+	seen      map[string]bool // connections already asked about
+
 	view  viewport.Model
 	input textarea.Model
-	spin  spinner.Model
 }
 
 // Show opens the screen and returns when the user closes it.
@@ -97,28 +117,32 @@ func Show(o Options) (Outcome, error) {
 	return m.outcome, err
 }
 
+const placeholder = "What should the giants build?"
+
 func newModel(o Options) *model {
-	m := &model{opts: o, request: o.Request, view: viewport.New(), input: textarea.New(),
-		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(yellow))}
+	m := &model{opts: o, seen: map[string]bool{}, request: o.Request, view: viewport.New(), input: textarea.New()}
 	if m.request.Worker == "" {
 		m.request.Worker = o.Workers[0]
 	}
 	m.input.ShowLineNumbers = false
 	m.input.Prompt = "› "
-	m.input.Placeholder = "What should the crew build?"
+	m.input.Placeholder = placeholder
 	m.input.DynamicHeight, m.input.MinHeight, m.input.MaxHeight = true, 1, 6
 	m.input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	return m
 }
 
 func (m *model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.input.Focus()}
-	if t := m.request.Task; t != "" {
+	cmds := []tea.Cmd{m.input.Focus(), tick(), m.load()}
+	if m.request.NoSandbox {
+		m.request.NoSandbox = false
+		m.warn()
+	} else if t := m.request.Task; t != "" {
 		cmds = append(cmds, m.start(t))
 	} else {
-		m.say(yellow.Render("The crew is ready.") + " Give it a task. The worker gets its own copy of the project " +
+		m.say(yellow.Render("Hi, I'm Cedalion. I guide the giants.") + " Give me a task. The worker gets its own copy of the project " +
 			"in a sandbox, and the result is a new branch. Your files do not change.")
-		m.say(dim.Render("Later tasks continue from the last result. Type /new to start again from your last commit."))
+		m.say(dim.Render("Later tasks continue from the last result. Type / to see everything I can do."))
 	}
 	return tea.Batch(cmds...)
 }
@@ -133,13 +157,28 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd, handled := m.key(msg); handled {
 			return m, cmd
 		}
-	case spinner.TickMsg:
-		if !m.running {
-			return m, nil
+	case tickMsg:
+		m.frame++
+		if m.mood == happy && m.frame-m.since > 40 {
+			m.feel(idle)
+		} else if m.mood == idle && m.frame-m.since > 600 {
+			m.feel(asleep)
 		}
-		var cmd tea.Cmd
-		m.spin, cmd = m.spin.Update(msg)
-		return m, cmd
+		if m.frame%15 == 0 && (m.live() || m.running && !m.request.NoSandbox) {
+			return m, tea.Batch(tick(), m.load())
+		}
+		return m, tick()
+	case siteMsg:
+		m.loaded(msg)
+		return m, nil
+	case actedMsg:
+		if msg.err != nil {
+			m.fail(msg.err)
+		} else {
+			m.say(green.Render("✓ ") + msg.done)
+		}
+		m.refresh()
+		return m, m.load()
 	case eventsMsg:
 		for _, e := range msg {
 			if d, ok := e.(doneMsg); ok {
@@ -152,33 +191,61 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, m.listen()
 	}
+	if _, ok := msg.(tea.PasteMsg); ok && m.dialog() != nil {
+		return m, nil
+	}
+	before := m.input.Value()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if m.input.Value() != before {
+		m.menu = 0
+	}
 	m.refresh() // the input may have changed height
 	return m, cmd
 }
 
 func (m *model) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
-	empty := m.input.Value() == ""
-	switch s := k.String(); {
-	case s == "ctrl+c" && !m.running, s == "ctrl+d" && !m.running && empty:
-		return tea.Quit, true
-	case s == "ctrl+c" || s == "esc":
-		if m.running && m.phase != "Stopping" {
-			m.phase, m.detail = "Stopping", "saving what is done so far"
-			m.stop(errStopped)
+	if m.mood == asleep {
+		m.feel(idle)
+	}
+	s := k.String()
+	if s == "ctrl+c" {
+		if !m.running {
+			return tea.Quit, true
 		}
+		m.stopWorker()
 		return nil, true
-	case s == "ctrl+o":
-		m.all = !m.all
-		m.redraw()
+	}
+	if d := m.dialog(); d != nil {
+		return m.dialogKey(d, k), true
+	}
+	list := m.matches()
+	empty := m.input.Value() == ""
+	switch {
+	case s == "ctrl+d" && !m.running && empty:
+		return tea.Quit, true
+	case s == "esc":
+		if len(list) > 0 {
+			m.input.Reset()
+			m.refresh()
+		} else {
+			m.stopWorker()
+		}
 		return nil, true
 	case s == "tab":
-		if !m.running {
-			m.nextWorker()
+		if len(list) > 0 {
+			m.input.SetValue(list[m.menu].name)
+			m.menu = 0
+			m.refresh()
 		}
 		return nil, true
-	case s == "pgup", s == "ctrl+u" && empty:
+	case s == "up" && len(list) > 0:
+		m.menu = max(0, m.menu-1)
+		return nil, true
+	case s == "down" && len(list) > 0:
+		m.menu = min(len(list)-1, m.menu+1)
+		return nil, true
+	case s == "pgup":
 		m.view.HalfPageUp()
 		return nil, true
 	case s == "pgdown":
@@ -192,28 +259,28 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, true
 	case s == "enter":
 		text := strings.TrimSpace(m.input.Value())
-		if m.running || text == "" {
+		if len(list) > 0 {
+			text = list[m.menu].name
+		}
+		if strings.HasPrefix(text, "/") {
+			m.input.Reset()
+			m.menu = 0
+			cmd := m.command(text)
+			m.refresh()
+			return cmd, true
+		}
+		if m.running || text == "" { // the text stays for when the task ends
 			return nil, true
 		}
 		m.input.Reset()
-		if text == "/new" {
-			m.request.Previous = nil
-			m.say(dim.Render("The next task starts from your last commit."))
-			m.refresh()
-			return nil, true
-		}
 		return m.start(text), true
 	}
 	return nil, false
 }
 
-func (m *model) nextWorker() {
-	for i, w := range m.opts.Workers {
-		if w == m.request.Worker {
-			m.request.Worker = m.opts.Workers[(i+1)%len(m.opts.Workers)]
-			return
-		}
-	}
+// live reports whether an open dialog shows what is on the site.
+func (m *model) live() bool {
+	return slices.ContainsFunc(m.dialogs, func(d *dialog) bool { return d.live != nil })
 }
 
 func (m *model) start(text string) tea.Cmd {
@@ -221,6 +288,7 @@ func (m *model) start(text string) tea.Cmd {
 	m.running, m.started, m.steps, m.phase, m.detail = true, time.Now(), 0, "Starting", ""
 	m.tools, m.plan, m.text = map[string]*item{}, nil, nil
 	m.outcome.Err = nil
+	m.feel(working)
 	m.add(func(width int, _ bool) string {
 		return yellow.Render("› ") + bold.Width(max(1, width-2)).Render(tabs(worker.Clean(text)))
 	})
@@ -228,13 +296,23 @@ func (m *model) start(text string) tea.Cmd {
 	events := make(chan any, 256)
 	m.stop, m.events = stop, events
 	request := m.request
+	request.Ask = func(ctx context.Context, q worker.Question) string {
+		answer := make(chan string, 1)
+		events <- questionMsg{q, answer}
+		select {
+		case id := <-answer:
+			return id
+		case <-ctx.Done():
+			return ""
+		}
+	}
 	go func() {
 		result, err := m.opts.Run(ctx, request, func(e any) { events <- e })
 		events <- doneMsg{result, err}
 	}()
 	m.view.GotoBottom()
 	m.refresh()
-	return tea.Batch(m.listen(), m.spin.Tick)
+	return m.listen()
 }
 
 // listen waits for events, and takes all there are to draw them together.
@@ -266,6 +344,15 @@ func (m *model) event(event any) {
 		return
 	case worker.Log:
 		m.detail = string(e)
+		return
+	case task.Folder:
+		m.folder = string(e)
+		return
+	case questionMsg:
+		if m.phase == "Stopping" {
+			return
+		}
+		m.ask(e)
 		return
 	}
 	if m.phase != "Stopping" {
@@ -315,6 +402,14 @@ func (m *model) speak(e worker.Text) {
 func (m *model) finish(d doneMsg) {
 	m.stop(nil)
 	m.running, m.outcome.Err = false, d.err
+	if m.question != nil {
+		m.closeDialog(m.question)
+		m.question = nil
+	}
+	m.feel(happy)
+	if d.err != nil {
+		m.feel(upset)
+	}
 	took, steps := time.Since(m.started).Round(time.Second), m.countSteps()
 	if r := d.result; r != nil && r.Branch != "" {
 		m.request.Previous = r
@@ -332,10 +427,17 @@ func (m *model) finish(d doneMsg) {
 		m.say(green.Render("✓ Done ") + dim.Render(fmt.Sprintf("in %s. No files changed.", took)))
 	}
 	if d.err != nil {
-		m.add(func(width int, _ bool) string {
-			return red.Render("✗ ") + lipgloss.NewStyle().Width(max(1, width-2)).Render(tabs(worker.Clean(d.err.Error())))
-		})
+		m.fail(d.err)
+		if errors.Is(d.err, worker.ErrSignIn) && !m.request.NoSandbox {
+			m.say("Or type " + bold.Render("/login") + " here.")
+		}
 	}
+}
+
+func (m *model) fail(err error) {
+	m.add(func(width int, _ bool) string {
+		return red.Render("✗ ") + lipgloss.NewStyle().Width(max(1, width-2)).Render(tabs(worker.Clean(err.Error())))
+	})
 }
 
 func (m *model) say(s string) {
@@ -371,7 +473,7 @@ func (m *model) refresh() {
 		parts[i] = it.cached
 	}
 	m.view.SetWidth(m.width)
-	m.view.SetHeight(max(1, m.height-5-m.input.Height()))
+	m.view.SetHeight(m.viewHeight())
 	m.view.SetContent(lipgloss.NewStyle().PaddingLeft(1).Render(strings.Join(parts, "\n\n")))
 	if follow {
 		m.view.GotoBottom()
@@ -382,45 +484,102 @@ func (m *model) View() tea.View {
 	if m.width == 0 {
 		return tea.NewView("")
 	}
-	title := yellow.Bold(true).Render(" ▟█▙ capataz") + dim.Render("  "+m.opts.Project+"  ·  ") + cyan.Render(m.request.Worker)
+	title := yellow.Bold(true).Render(" cedalion") + dim.Render("  "+m.opts.Project+"  ·  ") + cyan.Render(m.request.Worker)
 	if p := m.request.Previous; p != nil {
 		title += dim.Render("  ·  continues " + p.Branch)
 	}
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Yellow).Width(m.width)
-	if m.running {
-		box = box.BorderForeground(lipgloss.BrightBlack)
+	if m.request.NoSandbox {
+		title = red.Bold(true).Render(" NO SANDBOX ") + title
 	}
-	v := tea.NewView(strings.Join([]string{
-		cut(title, m.width), dim.Render(strings.Repeat("─", m.width)),
-		m.view.View(),
-		cut(m.status(), m.width),
-		box.Render(m.input.View()),
-	}, "\n"))
+	parts := []string{cut(title, m.width), dim.Render(strings.Repeat("─", m.width)), m.view.View(), m.foot()}
+	v := tea.NewView(strings.Join(append(parts, m.bottom()), "\n"))
 	v.AltScreen = true
-	v.WindowTitle = "capataz · " + m.opts.Project
+	v.WindowTitle = "cedalion · " + m.opts.Project
 	return v
 }
 
-func (m *model) status() string {
-	if !m.running {
-		return dim.Render(" enter send · tab worker · ↑↓ scroll · ctrl+o details · /new · ctrl+c quit")
+// bottom is where the user acts: a dialog, or the input with matching commands.
+func (m *model) bottom() string {
+	if d := m.dialog(); d != nil {
+		return d.view(m.width, max(8, m.height*3/5))
 	}
-	elapsed := time.Since(m.started)
-	phase, detail := m.phase, m.detail
-	if phase == "" {
-		phase = chores[int(elapsed/(6*time.Second))%len(chores)]
-		detail = m.countSteps()
+	border := lipgloss.Yellow
+	if m.running {
+		border = lipgloss.BrightBlack
 	}
-	s := fmt.Sprintf(" %s %s %s", m.spin.View(), yellow.Render(phase+"…"), dim.Render(elapsed.Round(time.Second).String()+" · esc stop"))
-	if detail != "" {
-		s += dim.Render(" · " + detail)
+	if m.request.NoSandbox {
+		border = lipgloss.Red
 	}
-	return s
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).Width(m.width).Render(m.input.View())
+	if len(m.matches()) > 0 {
+		return m.menuView(m.width, max(3, m.height/3)) + "\n" + box
+	}
+	return box
 }
 
-func (m *model) countSteps() string {
-	if m.steps == 1 {
-		return "1 step"
-	}
-	return fmt.Sprintf("%d steps", m.steps)
+// roomy reports whether the mascot fits.
+func (m *model) roomy() bool {
+	return m.width >= 60 && m.height-2-lipgloss.Height(m.bottom())-mascotHeight >= 8
 }
+
+func (m *model) viewHeight() int {
+	foot := 1
+	if m.roomy() {
+		foot = mascotHeight
+	}
+	return max(1, m.height-2-foot-lipgloss.Height(m.bottom()))
+}
+
+// foot shows the mascot beside what it says, or one line if there is no room.
+func (m *model) foot() string {
+	mood := m.mood
+	says, detail := saying(mood, m.frame), ""
+	keys := "type a task, or / for commands"
+	if m.running {
+		elapsed := time.Since(m.started).Round(time.Second).String()
+		detail = elapsed + " · " + m.countSteps()
+		if m.phase != "" {
+			says, detail = m.phase, elapsed
+			if m.detail != "" {
+				detail += " · " + m.detail
+			}
+		}
+		if mood == working {
+			says += strings.Repeat(".", 1+m.frame/2%3)
+		}
+		keys = "esc stops the worker · / for commands"
+	}
+	if m.dialog() != nil {
+		keys = ""
+	}
+	alert := ""
+	if n := len(m.site.Approvals); n > 0 && m.dialog() == nil {
+		alert = yellow.Bold(true).Render(fmt.Sprintf("! %s blocked: type /connections", plural(n, "connection")))
+	}
+	if !m.roomy() {
+		line := " " + says + "  " + dim.Render(detail)
+		if alert != "" {
+			line = " " + alert
+		} else if !m.running {
+			line = " " + dim.Render(keys)
+		}
+		return cut(line, m.width)
+	}
+	text := []string{"", yellow.Render("❝ " + says + " ❞"), dim.Render(detail), alert, dim.Render(keys)}
+	art := strings.Split(drawMascot(mood, m.frame-m.since), "\n")
+	for i := range art {
+		art[i] = cut(art[i]+" "+text[i], m.width)
+	}
+	return strings.Join(art, "\n")
+}
+
+func (m *model) countSteps() string { return plural(m.steps, "step") }
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

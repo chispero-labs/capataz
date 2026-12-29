@@ -7,10 +7,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/chispero-labs/capataz/internal/crisol"
+	"github.com/chispero-labs/cedalion/internal/crisol"
 )
 
-// doctor checks what capataz needs and says how to fix what is missing.
+// doctor checks what cedalion needs and says how to fix what is missing.
 func doctor(out io.Writer) error {
 	failed := false
 	check := func(name string, err error) bool {
