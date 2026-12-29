@@ -7,7 +7,8 @@ local models.
 
 A *capataz* is a foreman: it hands out the work and checks the result.
 
-> Not usable yet. Only `capataz help` and `capataz version` exist.
+> Not usable yet. `capataz workers` lists the agents that crisol offers, and
+> `capataz doctor` checks your setup, but capataz cannot hand out work.
 
 ## Plan
 

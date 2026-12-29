@@ -1,0 +1,97 @@
+// Package crisol calls the crisol command, which runs workers in sandboxes.
+package crisol
+
+import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// MinVersion is the first crisol whose Claude sandboxes include an ACP adapter.
+const MinVersion = "0.1.1"
+
+// Agents lists the agents that crisol can run.
+func Agents() ([]string, error) {
+	out, err := output("agents")
+	return strings.Fields(out), err
+}
+
+// Version returns the installed version, such as 0.1.2, or dev for a crisol
+// built from source.
+func Version() (string, error) {
+	out, err := output("version")
+	if err != nil {
+		return "", err
+	}
+	v, ok := strings.CutPrefix(out, "crisol ")
+	if !ok {
+		return "", fmt.Errorf("unexpected output from crisol version: %q", out)
+	}
+	return v, nil
+}
+
+// CheckVersion fails when v is older than MinVersion. It accepts versions that
+// are not numbers, because those are built from source.
+func CheckVersion(v string) error {
+	got, ok := parse(v)
+	if !ok {
+		return nil
+	}
+	want, _ := parse(MinVersion)
+	for i := range want {
+		if got[i] != want[i] {
+			if got[i] < want[i] {
+				return fmt.Errorf("capataz needs crisol %s or later", MinVersion)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// parse reads major.minor.patch and ignores any pre-release suffix.
+func parse(v string) (n [3]int, ok bool) {
+	v, _, _ = strings.Cut(v, "-")
+	parts := strings.Split(v, ".")
+	if len(parts) != len(n) {
+		return n, false
+	}
+	for i, p := range parts {
+		var err error
+		if n[i], err = strconv.Atoi(p); err != nil {
+			return n, false
+		}
+	}
+	return n, true
+}
+
+// Doctor runs crisol's own checks. On failure it also returns their output.
+func Doctor() (string, error) {
+	out, err := exec.Command("crisol", "doctor").CombinedOutput()
+	return strings.TrimSpace(string(out)), explain("doctor", nil, err)
+}
+
+func output(command string) (string, error) {
+	out, err := exec.Command("crisol", command).Output()
+	var exit *exec.ExitError
+	var stderr []byte
+	if errors.As(err, &exit) {
+		stderr = exit.Stderr
+	}
+	return strings.TrimSpace(string(out)), explain(command, stderr, err)
+}
+
+func explain(command string, stderr []byte, err error) error {
+	switch msg := strings.TrimSpace(string(stderr)); {
+	case err == nil:
+		return nil
+	case errors.Is(err, exec.ErrNotFound):
+		return errors.New("crisol is not installed; see https://github.com/chispero-labs/crisol#install")
+	case msg != "":
+		return fmt.Errorf("crisol %s: %s", command, strings.TrimPrefix(msg, "crisol: "))
+	default:
+		return fmt.Errorf("crisol %s: %w", command, err)
+	}
+}
