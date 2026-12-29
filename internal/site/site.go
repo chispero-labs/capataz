@@ -35,7 +35,17 @@ type Sandbox struct {
 type Approval struct {
 	ID, Sandbox, Title, Detail string
 	Options                    []Option
+	Quiet                      Quiet
 }
+
+// Quiet says why chispa does not ask about a blocked connection.
+type Quiet int
+
+const (
+	Ask       Quiet = iota
+	Telemetry       // blocked by default
+	Silenced        // the user said so
+)
 
 // Option is one of the answers that sbx offers.
 type Option struct{ ID, Label string }
@@ -54,6 +64,11 @@ var hostLogins = map[string]string{"claude": "anthropic", "copilot": "copilot"}
 // harmless is what apt looks up, whenever it runs, about the sandbox's own
 // proxy. It leads nowhere else, so there is nothing for the user to decide.
 const harmless = "_http._tcp.gateway.docker.internal:443"
+
+// telemetry has the addresses that Claude Code's documentation lists as optional
+// telemetry. They stay blocked, and nobody is asked:
+// https://code.claude.com/docs/en/network-config
+var telemetry = []string{"http-intake.logs.us5.datadoghq.com:443", "browser-intake-us5-datadoghq.com:443"}
 
 // Load lists the sandboxes, the pending approvals and who is signed in. It
 // allows the harmless lookup in crisol's sandboxes.
@@ -98,8 +113,16 @@ func (s Site) Load() (State, error) {
 			slices.ContainsFunc(a.Options, func(o Option) bool { return o.ID == "allow" }) &&
 			s.Answer(a.ID, "allow") == nil
 	})
-	loginErr := s.loadWorkers(&state)
-	return state, errors.Join(err, loginErr)
+	silenced, silencedErr := workspace.Silenced(s.Dir)
+	for i := range state.Approvals {
+		switch a := &state.Approvals[i]; {
+		case slices.Contains(silenced, a.Title):
+			a.Quiet = Silenced
+		case slices.Contains(telemetry, a.Title):
+			a.Quiet = Telemetry
+		}
+	}
+	return state, errors.Join(err, silencedErr, s.loadWorkers(&state))
 }
 
 // loadWorkers finds each worker's model, and the workers with a login: on the
@@ -164,6 +187,12 @@ func (Site) Remove(name string) error {
 func (Site) Answer(id, option string) error {
 	_, err := sbx("policy", "approval", "respond", id, "--option", option)
 	return err
+}
+
+// Silence stops asking about a connection in this project, or asks again. The
+// connection stays blocked.
+func (s Site) Silence(connection string, yes bool) error {
+	return workspace.Silence(s.Dir, connection, yes)
 }
 
 // Login returns a command that signs an agent in. It needs the terminal. An

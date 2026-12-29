@@ -20,6 +20,7 @@ type Controller interface {
 	Stop(name string) error
 	Remove(name string) error
 	Answer(id, option string) error
+	Silence(connection string, yes bool) error
 	Login(agent, folder string) (cmd *exec.Cmd, done func() error, err error)
 }
 
@@ -165,7 +166,7 @@ func (m *model) loaded(msg siteMsg) {
 			continue
 		}
 		for _, a := range m.site.Approvals {
-			if a.Sandbox == b.Name && !m.seen[a.ID] {
+			if a.Sandbox == b.Name && a.Quiet == site.Ask && !m.seen[a.ID] {
 				m.seen[a.ID] = true
 				m.interrupt(m.connection(a))
 				m.feel(asking)
@@ -180,7 +181,14 @@ func (m *model) connections() tea.Cmd {
 	m.open(&dialog{title: "Blocked connections", live: func() (string, []choice) {
 		var out []choice
 		for _, a := range m.site.Approvals {
-			out = append(out, choice{a.ID, a.Title, "asked by " + a.Sandbox, func() tea.Cmd {
+			hint := "asked by " + a.Sandbox
+			switch a.Quiet {
+			case site.Telemetry:
+				hint = "telemetry, blocked by default"
+			case site.Silenced:
+				hint = "blocked; you chose not to be asked"
+			}
+			out = append(out, choice{a.ID, a.Title, hint, func() tea.Cmd {
 				m.open(m.connection(a))
 				return nil
 			}})
@@ -208,6 +216,19 @@ func (m *model) connection(a site.Approval) *dialog {
 			m.calm()
 			return m.act(o.Label+": "+a.Title, func() error { return m.opts.Site.Answer(a.ID, o.ID) })
 		}})
+	}
+	silence := func(yes bool, done string) func() tea.Cmd {
+		return func() tea.Cmd {
+			m.closeDialog(d)
+			m.calm()
+			return m.act(done+a.Title, func() error { return m.opts.Site.Silence(a.Title, yes) })
+		}
+	}
+	switch a.Quiet {
+	case site.Ask:
+		d.choices = append(d.choices, choice{"never", "Do not ask again", "stays blocked, in this project", silence(true, "Blocked, and chispa will not ask again: ")})
+	case site.Silenced:
+		d.choices = append(d.choices, choice{"ask", "Ask me again", "stays blocked until you allow it", silence(false, "chispa will ask again about: ")})
 	}
 	d.choices = append(d.choices, choice{"later", "Decide later", "it stays in /connections", func() tea.Cmd {
 		m.closeDialog(d)

@@ -46,6 +46,11 @@ again. One lookup is allowed without asking, in crisol's sandboxes only:
 `_http._tcp.gateway.docker.internal:443`, which `apt` makes about the sandbox's
 own proxy.
 
+Choose "Do not ask again" to keep an address blocked without more questions in
+this project. Claude Code's optional telemetry, sent to Datadog, is treated like
+that by default. All of them stay in `/connections`, where you can change your
+mind.
+
 chispa knows Claude's and Copilot's logins from sbx. Other workers keep theirs
 inside each sandbox, so chispa lists them after a login or a task has worked
 there.

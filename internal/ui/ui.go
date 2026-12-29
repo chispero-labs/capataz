@@ -568,7 +568,13 @@ func (m *model) top() string {
 // activity says, above the input, what happens now or what needs the user.
 func (m *model) activity() string {
 	alert := ""
-	if n := len(m.site.Approvals); n > 0 && m.dialog() == nil {
+	n := 0
+	for _, a := range m.site.Approvals {
+		if a.Quiet == site.Ask {
+			n++
+		}
+	}
+	if n > 0 && m.dialog() == nil {
 		alert = yellow.Bold(true).Render(fmt.Sprintf(" ! %s blocked: type /connections", plural(n, "connection")))
 	}
 	if !m.running {

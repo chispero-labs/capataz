@@ -31,6 +31,7 @@ func lookups() string {
 		{"network:2", "crisol-lumo-app-2", harmless},
 		{"network:3", "crisol-lumo-app-2", "x" + harmless},
 		{"network:4", "mine", harmless},
+		{"network:5", "crisol-lumo-app-2", telemetry[0]},
 	} {
 		fmt.Fprintf(&out, "%-*s%-*s%-*s%-*s%s\n", sandbox, r[0], title-sandbox, r[1], at+30-title, r[2],
 			options-at, "Protocol: TCP", "allow (Allow)")
@@ -76,7 +77,16 @@ esac
 			t.Fatal(err)
 		}
 	}
-	got, err := Site{Workers: []string{"claude", "copilot", "kiro", "kiro-x", "lumo", "mistral"}, Dir: repo}.Load()
+	s := Site{Workers: []string{"claude", "copilot", "kiro", "kiro-x", "lumo", "mistral"}, Dir: repo}
+	for _, c := range []struct {
+		title string
+		yes   bool
+	}{{"api.example.com:443", true}, {"x" + harmless, true}, {"x" + harmless, false}} {
+		if err := s.Silence(c.title, c.yes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +100,10 @@ esac
 		},
 		Approvals: []Approval{{"network:cWtN-4xUrNjxh4ouezcstgjrky6Rg57QfeRe3WEkyyY", "my-sandbox", "api.example.com:443",
 			`Protocol: TCP Resource type: domain approval required by policy "default network"`,
-			[]Option{{"allow", "Allow"}, {"dismiss", "Dismiss"}}},
-			{"network:3", "crisol-lumo-app-2", "x" + harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}},
-			{"network:4", "mine", harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}}},
+			[]Option{{"allow", "Allow"}, {"dismiss", "Dismiss"}}, Silenced},
+			{"network:3", "crisol-lumo-app-2", "x" + harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask},
+			{"network:4", "mine", harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask},
+			{"network:5", "crisol-lumo-app-2", telemetry[0], "Protocol: TCP", []Option{{"allow", "Allow"}}, Telemetry}},
 		// claude's login is on the host, and kiro's in its sandbox. mistral's
 		// sandbox is gone, and copilot's login belongs to another sandbox.
 		SignedIn: []string{"claude", "kiro"},

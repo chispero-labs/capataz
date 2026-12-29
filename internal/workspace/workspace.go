@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -68,16 +69,11 @@ func Open(dir, worker string) (*Workspace, error) {
 // Find is Open without the reservation, to read about a workspace that may be
 // in use. It must not be used to change the folder.
 func Find(dir, worker string) (*Workspace, error) {
-	repo, err := git(dir, nil, "rev-parse", "--show-toplevel")
+	repo, root, err := project(dir)
 	if err != nil {
 		return nil, err
 	}
-	state, err := stateDir()
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256([]byte(repo))
-	root := filepath.Join(state, "projects", hex.EncodeToString(sum[:4]), worker)
+	root = filepath.Join(root, worker)
 	w := &Workspace{
 		// The last part is the project's name, because crisol ls shows it.
 		Folder: filepath.Join(root, "files", filepath.Base(repo)),
@@ -92,6 +88,20 @@ func Find(dir, worker string) (*Workspace, error) {
 	// crisol lists folders without symbolic links.
 	w.Folder, err = filepath.EvalSymlinks(w.Folder)
 	return w, err
+}
+
+// project finds the repository that contains dir, and chispa's folder for it.
+func project(dir string) (repo, root string, err error) {
+	repo, err = git(dir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", err
+	}
+	state, err := stateDir()
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(repo))
+	return repo, filepath.Join(state, "projects", hex.EncodeToString(sum[:4])), nil
 }
 
 // Close lets another task use the folder.
@@ -113,6 +123,56 @@ func (w *Workspace) SetSignedIn(yes bool) error {
 		return err
 	}
 	return nil
+}
+
+// Silenced lists the connections that the user does not want to be asked about
+// in the project of dir.
+func Silenced(dir string) ([]string, error) {
+	file, err := silencedFile(dir)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return list, nil
+}
+
+// Silence adds a connection to that list, or removes it.
+func Silence(dir, connection string, yes bool) error {
+	list, err := Silenced(dir)
+	if err != nil {
+		return err
+	}
+	list = slices.DeleteFunc(list, func(c string) bool { return c == connection })
+	if yes {
+		list = append(list, connection)
+	}
+	file, err := silencedFile(dir)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, b, 0o600)
+}
+
+func silencedFile(dir string) (string, error) {
+	_, root, err := project(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "do-not-ask.json"), os.MkdirAll(root, 0o700)
 }
 
 // Model returns the model that the worker used last, or "" if unknown.

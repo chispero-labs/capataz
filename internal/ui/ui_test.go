@@ -165,6 +165,10 @@ func (f *fakeSite) Load() (site.State, error) {
 func (f *fakeSite) Stop(name string) error    { f.calls = append(f.calls, "stop "+name); return nil }
 func (f *fakeSite) Remove(name string) error  { f.calls = append(f.calls, "rm "+name); return nil }
 func (f *fakeSite) Answer(id, o string) error { f.calls = append(f.calls, id+" "+o); return nil }
+func (f *fakeSite) Silence(c string, yes bool) error {
+	f.calls = append(f.calls, fmt.Sprint("silence ", c, " ", yes))
+	return nil
+}
 func (f *fakeSite) Login(a, folder string) (*exec.Cmd, func() error, error) {
 	f.calls = append(f.calls, "login "+a)
 	return exec.Command("true"), func() error { return nil }, nil
@@ -246,7 +250,7 @@ func TestSections(t *testing.T) {
 	s.submit("/connections")
 	s.shows("Blocked connections", "❯ 1. go.dev:443  asked by crisol-claude-app-1")
 	s.do(tea.KeyEnter)
-	s.shows("Allow a connection to go.dev:443?", "why it asks", "❯ 1. Allow", "2. Dismiss", "3. Decide later")
+	s.shows("Allow a connection to go.dev:443?", "why it asks", "❯ 1. Allow", "2. Dismiss", "3. Do not ask again", "4. Decide later")
 	s.do(tea.KeyEnter)
 	s.shows("✓ Allow: go.dev:443")
 	s.do(tea.KeyEscape)
@@ -293,10 +297,42 @@ func TestBlockedConnectionAsks(t *testing.T) {
 		t.Fatal("answered by accident")
 	}
 	s.wait()
-	s.press('3', 0) // later
+	s.press('4', 0) // later
 	s.Update(siteMsg{state: state})
 	if s.dialog() != nil {
 		t.Error("asked twice")
+	}
+}
+
+func TestQuietConnections(t *testing.T) {
+	s := newScreen(t, nil)
+	state, _ := s.opts.Site.Load()
+	s.running, s.folder = true, "/s/chispa/projects/1/claude/files/app"
+	for quiet, hint := range map[site.Quiet]string{site.Telemetry: "telemetry, blocked by default", site.Silenced: "you chose not to be asked"} {
+		state.Approvals[0].Quiet = quiet
+		s.Update(siteMsg{state: state})
+		if s.dialog() != nil || strings.Contains(ansi.Strip(s.View().Content), "blocked:") {
+			t.Errorf("chispa asks about a quiet connection (%d)", quiet)
+		}
+		s.connections()
+		s.shows(hint)
+		s.do(tea.KeyEscape)
+	}
+	state.Approvals[0].Quiet = site.Silenced
+	s.Update(siteMsg{state: state})
+	s.connections()
+	s.do(tea.KeyEnter)
+	s.shows("1. Allow", "3. Ask me again")
+	s.dialogs, s.running = nil, false
+
+	state.Approvals[0].Quiet = site.Ask
+	s.Update(siteMsg{state: state})
+	s.connections()
+	s.do(tea.KeyEnter)
+	s.do('3')
+	s.shows("chispa will not ask again: go.dev:443")
+	if got := fmt.Sprint(s.opts.Site.(*fakeSite).calls); got != "[silence go.dev:443 true]" {
+		t.Errorf("calls = %s", got)
 	}
 }
 
