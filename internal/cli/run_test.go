@@ -17,6 +17,7 @@ import (
 
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/worker"
+	"github.com/chispero-labs/chispa/internal/workspace"
 )
 
 // The test binary also plays crisol and chispa, chosen by its name.
@@ -89,7 +90,9 @@ func fakeAgent(folder string) {
 				panic("wrong cwd " + m.Params.Cwd)
 			}
 			send(`"id":%d,"result":{"sessionId":"s","modes":{"currentModeId":"bypassPermissions","availableModes":[`+
-				`{"id":"default","name":"Ask"},{"id":"bypassPermissions","name":"Bypass"}]}}`, m.ID)
+				`{"id":"default","name":"Ask"},{"id":"bypassPermissions","name":"Bypass"}]},"configOptions":[`+
+				`{"type":"select","id":"model","name":"Model","currentValue":"b","options":[{"value":"a","name":"Small"},{"value":"b","name":"Big\u001b 5"}]},`+
+				`{"type":"select","id":"effort","name":"Effort","currentValue":"m","options":[{"group":"g","name":"G","options":[{"value":"m","name":"Medium"}]}]}]}`, m.ID)
 		case "session/set_mode":
 			must(os.WriteFile(filepath.Join(os.Getenv("FAKE_CRISOL"), "mode"), in.Bytes(), 0o600))
 			send(`"id":%d,"result":{}`, m.ID)
@@ -317,6 +320,22 @@ func TestRunFailures(t *testing.T) {
 			}
 			check(t, "stderr", stderr, tt.stderr)
 		})
+	}
+}
+
+func TestRunRemembersTheLogin(t *testing.T) {
+	project, _ := setup(t)
+	for _, tt := range []struct {
+		task string
+		want bool
+	}{{"write", true}, {"crash", true}, {"sign in", false}, {"crash", false}} {
+		chispa("run", "claude", tt.task)
+		w, err := workspace.Find(project, "claude")
+		must(err)
+		if got := w.SignedIn(); got != tt.want {
+			t.Errorf("after %q, signed in = %v", tt.task, got)
+		}
+		same(t, "model", w.Model(), "Big 5, medium effort")
 	}
 }
 

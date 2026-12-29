@@ -34,7 +34,7 @@ func (e usageError) Error() string { return string(e) }
 func Run(args []string, version string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		if interactive(stdout) {
-			return report(open(false, stdout), stderr)
+			return report(open(false, version, stdout), stderr)
 		}
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -52,10 +52,10 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 			if !interactive(stdout) {
 				return report(usageError("the full screen needs a terminal"), stderr)
 			}
-			return report(open(true, stdout), stderr)
+			return report(open(true, version, stdout), stderr)
 		}
 	case "run":
-		return report(runTask(args[1:], stdout, stderr), stderr)
+		return report(runTask(args[1:], version, stdout, stderr), stderr)
 	case "workers":
 		run = listWorkers
 	case "doctor":

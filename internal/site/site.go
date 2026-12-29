@@ -14,12 +14,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/chispero-labs/chispa/internal/worker"
+	"github.com/chispero-labs/chispa/internal/workspace"
 )
 
 // State is everything on the site.
 type State struct {
 	Sandboxes []Sandbox
 	Approvals []Approval
+	SignedIn  []string          // the workers that can start on this project
+	Models    map[string]string // what each worker used last, if known
 }
 
 // Sandbox is one sbx sandbox.
@@ -32,15 +35,43 @@ type Sandbox struct {
 type Approval struct {
 	ID, Sandbox, Title, Detail string
 	Options                    []Option
+	Quiet                      Quiet
 }
+
+// Quiet says why chispa does not ask about a blocked connection.
+type Quiet int
+
+const (
+	Ask       Quiet = iota
+	Telemetry       // blocked by default
+	Silenced        // the user said so
+)
 
 // Option is one of the answers that sbx offers.
 type Option struct{ ID, Label string }
 
-// Site runs the commands. Workers are crisol's agents.
-type Site struct{ Workers []string }
+// Site runs the commands. Workers are crisol's agents, and Dir is a folder in
+// the project.
+type Site struct {
+	Workers []string
+	Dir     string
+}
 
-// Load lists the sandboxes and the pending approvals.
+// hostLogins are the sbx names of the logins that are kept on the host. The
+// others are kept inside each sandbox.
+var hostLogins = map[string]string{"claude": "anthropic", "copilot": "copilot"}
+
+// harmless is what apt looks up, whenever it runs, about the sandbox's own
+// proxy. It leads nowhere else, so there is nothing for the user to decide.
+const harmless = "_http._tcp.gateway.docker.internal:443"
+
+// telemetry has the addresses that Claude Code's documentation lists as optional
+// telemetry. They stay blocked, and nobody is asked:
+// https://code.claude.com/docs/en/network-config
+var telemetry = []string{"http-intake.logs.us5.datadoghq.com:443", "browser-intake-us5-datadoghq.com:443"}
+
+// Load lists the sandboxes, the pending approvals and who is signed in. It
+// allows the harmless lookup in crisol's sandboxes.
 func (s Site) Load() (State, error) {
 	out, err := sbx("ls", "--json")
 	if err != nil {
@@ -77,8 +108,60 @@ func (s Site) Load() (State, error) {
 	slices.SortStableFunc(state.Sandboxes, func(a, b Sandbox) int { return rank(a) - rank(b) })
 	// The JSON form of this command is not documented, but its table is.
 	table, err := sbx("policy", "approval", "ls")
-	state.Approvals = parseApprovals(table)
-	return state, err
+	state.Approvals = slices.DeleteFunc(parseApprovals(table), func(a Approval) bool {
+		return a.Title == harmless && strings.HasPrefix(a.Sandbox, "crisol-") &&
+			slices.ContainsFunc(a.Options, func(o Option) bool { return o.ID == "allow" }) &&
+			s.Answer(a.ID, "allow") == nil
+	})
+	silenced, silencedErr := workspace.Silenced(s.Dir)
+	for i := range state.Approvals {
+		switch a := &state.Approvals[i]; {
+		case slices.Contains(silenced, a.Title):
+			a.Quiet = Silenced
+		case slices.Contains(telemetry, a.Title):
+			a.Quiet = Telemetry
+		}
+	}
+	return state, errors.Join(err, silencedErr, s.loadWorkers(&state))
+}
+
+// loadWorkers finds each worker's model, and the workers with a login: on the
+// host, or in a sandbox where it worked the last time.
+func (s Site) loadWorkers(state *State) error {
+	out, err := sbx("secret", "ls", "--json")
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Secrets []struct{ Scope, Name string }
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return fmt.Errorf("unexpected output from sbx secret ls: %w", err)
+	}
+	state.Models = map[string]string{}
+	for _, name := range s.Workers {
+		w, err := workspace.Find(s.Dir, name)
+		if err != nil {
+			return err
+		}
+		if m := w.Model(); m != "" {
+			state.Models[name] = m
+		}
+		box := ""
+		for _, b := range state.Sandboxes {
+			if b.Crisol && b.Agent == name && b.Folder == w.Folder {
+				box = b.Name
+			}
+		}
+		ok := box != "" && w.SignedIn()
+		for _, l := range list.Secrets {
+			ok = ok || l.Name == hostLogins[name] && (l.Scope == "global" || box != "" && l.Scope == box)
+		}
+		if ok {
+			state.SignedIn = append(state.SignedIn, name)
+		}
+	}
+	return nil
 }
 
 func rank(b Sandbox) int {
@@ -106,9 +189,26 @@ func (Site) Answer(id, option string) error {
 	return err
 }
 
-// Login returns a command that signs an agent in. It needs the terminal.
-func (Site) Login(agent, folder string) *exec.Cmd {
-	return exec.Command("crisol", "login", agent, folder)
+// Silence stops asking about a connection in this project, or asks again. The
+// connection stays blocked.
+func (s Site) Silence(connection string, yes bool) error {
+	return workspace.Silence(s.Dir, connection, yes)
+}
+
+// Login returns a command that signs an agent in. It needs the terminal. An
+// empty folder means the worker's own folder for the project. After it ends
+// well, call done.
+func (s Site) Login(agent, folder string) (cmd *exec.Cmd, done func() error, err error) {
+	w, err := workspace.Find(s.Dir, agent)
+	if err != nil {
+		return nil, nil, err
+	}
+	done = func() error { return nil }
+	if folder == "" || folder == w.Folder {
+		folder = w.Folder
+		done = func() error { return w.SetSignedIn(true) }
+	}
+	return exec.Command("crisol", "login", agent, folder), done, nil
 }
 
 // parseApprovals reads the table from sbx policy approval ls. Its columns start

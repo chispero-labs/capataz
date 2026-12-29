@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,8 @@ type Controller interface {
 	Stop(name string) error
 	Remove(name string) error
 	Answer(id, option string) error
-	Login(agent, folder string) *exec.Cmd
+	Silence(connection string, yes bool) error
+	Login(agent, folder string) (cmd *exec.Cmd, done func() error, err error)
 }
 
 type (
@@ -36,44 +38,53 @@ type (
 
 // command is something the user can type.
 type command struct {
-	name, hint string
+	name, also string // also has other words for it
+	hint       string
 	busy       bool // also while a worker works
 	run        func(m *model, arg string) tea.Cmd
 }
 
 func commands() []command {
 	return []command{
-		{"/connections", "allow or refuse blocked connections", true, func(m *model, _ string) tea.Cmd { return m.connections() }},
-		{"/sandboxes", "stop, delete or sign in to sandboxes", true, func(m *model, _ string) tea.Cmd { return m.sandboxes() }},
-		{"/worker", "choose who does the next task", false, (*model).chooseWorker},
-		{"/new", "start the next task from your last commit", false, func(m *model, _ string) tea.Cmd {
+		{"/connections", "network blocked allow approve approvals firewall internet telemetry", "allow or refuse blocked connections", true, func(m *model, _ string) tea.Cmd { return m.connections() }},
+		{"/sandboxes", "site boxes containers crisol sbx delete remove rm ls", "stop, delete or sign in to sandboxes", true, func(m *model, _ string) tea.Cmd { return m.sandboxes() }},
+		{"/worker", "agent agents workers model who switch change use", "choose who does the next task", false, (*model).chooseWorker},
+		{"/new", "clear reset restart fresh", "start the next task from your last commit", false, func(m *model, _ string) tea.Cmd {
 			m.request.Previous = nil
 			m.say(dim.Render("The next task starts from your last commit."))
 			return nil
 		}},
-		{"/details", "show all output and changes, or only the first lines", true, func(m *model, _ string) tea.Cmd {
+		{"/details", "verbose more less output diff", "show all output and changes, or only the first lines", true, func(m *model, _ string) tea.Cmd {
 			m.all = !m.all
 			m.redraw()
 			return nil
 		}},
-		{"/login", "sign the worker in", false, func(m *model, _ string) tea.Cmd { return m.loginWorker() }},
-		{"/stop", "stop the worker and save what it has done (or press esc)", true, func(m *model, _ string) tea.Cmd {
+		{"/login", "signin sign-in auth account", "sign the worker in", false, func(m *model, _ string) tea.Cmd { return m.loginWorker() }},
+		{"/stop", "cancel abort interrupt kill halt", "stop the worker and save what it has done (or press esc)", true, func(m *model, _ string) tea.Cmd {
 			m.stopWorker()
 			return nil
 		}},
-		{"/nosandbox", "run workers directly on this computer: dangerous", false, func(m *model, _ string) tea.Cmd {
+		{"/nosandbox", "no-sandbox unsafe local uncontained yolo", "run workers directly on this computer: dangerous", false, func(m *model, _ string) tea.Cmd {
 			if !m.request.NoSandbox {
 				m.request.Task = ""
 				m.warn()
 			}
 			return nil
 		}},
-		{"/sandbox", "run workers in sandboxes again", false, func(m *model, _ string) tea.Cmd {
+		{"/sandbox", "safe contained", "run workers in sandboxes again", false, func(m *model, _ string) tea.Cmd {
 			m.request.NoSandbox = false
+			m.preferSignedIn()
 			m.say(green.Render("✓ ") + "Workers run in sandboxes.")
 			return nil
 		}},
-		{"/help", "list the commands", true, func(m *model, _ string) tea.Cmd {
+		{"/demo", "mascot pet chispero animation moods states show", "show every mood of the mascot, one by one", true, func(m *model, _ string) tea.Cmd {
+			m.demo = max(1, m.frame)
+			if !m.roomy() {
+				m.say("The mascot needs a bigger window, and a terminal with 256 colours.")
+			}
+			return nil
+		}},
+		{"/help", "commands ? h man", "list the commands", true, func(m *model, _ string) tea.Cmd {
 			var out []string
 			for _, c := range commands() {
 				out = append(out, yellow.Render(pad(c.name, 14))+c.hint)
@@ -81,41 +92,107 @@ func commands() []command {
 			m.say(strings.Join(out, "\n") + "\n\n" + dim.Render("shift+enter adds a line · ↑↓ and page up, page down scroll"))
 			return nil
 		}},
-		{"/quit", "close chispa", false, func(*model, string) tea.Cmd { return tea.Quit }},
+		{"/quit", "exit q bye close leave", "close chispa", false, func(*model, string) tea.Cmd { return tea.Quit }},
 	}
 }
 
+// match is a command that fits, and the other word that the user typed for it.
+type match struct {
+	command
+	word string
+}
+
+// search finds commands by name, other words for them, small typing mistakes
+// and, last, their descriptions. The best come first.
+func search(text string) []match {
+	text = strings.ToLower(strings.TrimPrefix(text, "/"))
+	var found [7][]match
+	for _, c := range commands() {
+		name := strings.TrimPrefix(c.name, "/")
+		rank, word := len(found), ""
+		better := func(r int, w string) {
+			if r < rank {
+				rank, word = r, w
+			}
+		}
+		switch {
+		case name == text:
+			better(0, "")
+		case strings.HasPrefix(name, text):
+			better(2, "")
+		case strings.Contains(name, text):
+			better(4, "")
+		case mistyped(text, name):
+			better(5, "")
+		}
+		for _, w := range strings.Fields(c.also) {
+			switch {
+			case w == text:
+				better(1, w)
+			case strings.HasPrefix(w, text):
+				better(3, w)
+			case mistyped(text, w):
+				better(5, w)
+			}
+		}
+		if len(text) >= 3 && strings.Contains(strings.ToLower(c.hint), text) {
+			better(6, "")
+		}
+		if rank < len(found) {
+			found[rank] = append(found[rank], match{c, word})
+		}
+	}
+	return slices.Concat(found[:]...)
+}
+
+// mistyped reports whether one wrong, missing, extra or swapped letter turns
+// text into word.
+func mistyped(text, word string) bool {
+	if len(text) < 4 || text == word {
+		return false
+	}
+	i := 0
+	for i < len(text) && i < len(word) && text[i] == word[i] {
+		i++
+	}
+	a, b := text[i:], word[i:]
+	switch len(a) - len(b) {
+	case 0:
+		return a[1:] == b[1:] || len(a) > 1 && a[0] == b[1] && a[1] == b[0] && a[2:] == b[2:]
+	case 1:
+		return a[1:] == b
+	case -1:
+		return a == b[1:]
+	}
+	return false
+}
+
 // matches lists the commands that fit what the user has typed so far.
-func (m *model) matches() []command {
+func (m *model) matches() []match {
 	text := m.input.Value()
 	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") {
 		return nil
 	}
-	var first, other []command
-	for _, c := range commands() {
-		if strings.HasPrefix(c.name, text) {
-			first = append(first, c)
-		} else if strings.Contains(c.name, text[1:]) {
-			other = append(other, c)
-		}
-	}
-	return append(first, other...)
+	return search(text)
 }
 
 func (m *model) command(text string) tea.Cmd {
 	name, arg, _ := strings.Cut(text, " ")
-	for _, c := range commands() {
-		if c.name != name {
-			continue
-		}
-		if m.running && !c.busy {
-			m.say(yellow.Render("! ") + name + " has to wait until the task ends. /stop ends it now.")
-			return nil
-		}
-		return c.run(m, strings.TrimSpace(arg))
+	found := search(name)
+	if len(found) == 0 {
+		m.say("I don't know " + worker.Clean(name) + ". Type / to see what I can do.")
+		return nil
 	}
-	m.say("I don't know " + worker.Clean(name) + ". Type / to see what I can do.")
-	return nil
+	c := found[0]
+	if typed := strings.ToLower(strings.TrimPrefix(name, "/")); "/"+typed != c.name && typed != c.word {
+		m.say("I don't know " + worker.Clean(name) + ". Did you mean " + bold.Render(c.name) + "?")
+		return nil
+	}
+	if m.running && !c.busy {
+		m.say(yellow.Render("! ") + c.name + " has to wait until the task ends. /stop ends it now.")
+		return nil
+	}
+	return c.run(m, strings.TrimSpace(arg))
 }
 
 // menuView shows the commands that match, above the input.
@@ -124,13 +201,16 @@ func (m *model) menuView(width, height int) string {
 	var out []string
 	from, to := window(len(list), m.menu, max(1, height))
 	for i := from; i < to; i++ {
-		name := pad(list[i].name, 14)
+		name, hint := pad(list[i].name, 14), list[i].hint
+		if w := list[i].word; w != "" {
+			hint = "(" + w + ") " + hint
+		}
 		if i == m.menu {
 			name = yellow.Bold(true).Render("❯ " + name)
 		} else {
 			name = "  " + name
 		}
-		out = append(out, cut(" "+name+dim.Render(list[i].hint), width))
+		out = append(out, cut(" "+name+dim.Render(hint), width))
 	}
 	return strings.Join(out, "\n")
 }
@@ -150,8 +230,9 @@ func (m *model) load() tea.Cmd {
 // worker needs, once.
 func (m *model) loaded(msg siteMsg) {
 	m.loading, m.siteErr, m.siteKnown = false, msg.err, true
-	if msg.err == nil {
+	if msg.err == nil || len(msg.state.Sandboxes) > 0 {
 		m.site = msg.state
+		m.preferSignedIn()
 	}
 	m.reload()
 	if !m.running || m.request.NoSandbox || m.dialog() != nil || m.input.Value() != "" {
@@ -162,7 +243,7 @@ func (m *model) loaded(msg siteMsg) {
 			continue
 		}
 		for _, a := range m.site.Approvals {
-			if a.Sandbox == b.Name && !m.seen[a.ID] {
+			if a.Sandbox == b.Name && a.Quiet == site.Ask && !m.seen[a.ID] {
 				m.seen[a.ID] = true
 				m.interrupt(m.connection(a))
 				m.feel(asking)
@@ -177,7 +258,14 @@ func (m *model) connections() tea.Cmd {
 	m.open(&dialog{title: "Blocked connections", live: func() (string, []choice) {
 		var out []choice
 		for _, a := range m.site.Approvals {
-			out = append(out, choice{a.ID, a.Title, "asked by " + a.Sandbox, func() tea.Cmd {
+			hint := "asked by " + a.Sandbox
+			switch a.Quiet {
+			case site.Telemetry:
+				hint = "telemetry, blocked by default"
+			case site.Silenced:
+				hint = "blocked; you chose not to be asked"
+			}
+			out = append(out, choice{a.ID, a.Title, hint, func() tea.Cmd {
 				m.open(m.connection(a))
 				return nil
 			}})
@@ -205,6 +293,19 @@ func (m *model) connection(a site.Approval) *dialog {
 			m.calm()
 			return m.act(o.Label+": "+a.Title, func() error { return m.opts.Site.Answer(a.ID, o.ID) })
 		}})
+	}
+	silence := func(yes bool, done string) func() tea.Cmd {
+		return func() tea.Cmd {
+			m.closeDialog(d)
+			m.calm()
+			return m.act(done+a.Title, func() error { return m.opts.Site.Silence(a.Title, yes) })
+		}
+	}
+	switch a.Quiet {
+	case site.Ask:
+		d.choices = append(d.choices, choice{"never", "Do not ask again", "stays blocked, in this project", silence(true, "Blocked, and chispa will not ask again: ")})
+	case site.Silenced:
+		d.choices = append(d.choices, choice{"ask", "Ask me again", "stays blocked until you allow it", silence(false, "chispa will ask again about: ")})
 	}
 	d.choices = append(d.choices, choice{"later", "Decide later", "it stays in /connections", func() tea.Cmd {
 		m.closeDialog(d)
@@ -287,8 +388,17 @@ func (m *model) act(done string, f func() error) tea.Cmd {
 	return func() tea.Msg { return actedMsg{done, f()} }
 }
 
+// login signs an agent in. An empty folder means its folder for this project.
 func (m *model) login(agent, folder string) tea.Cmd {
-	return tea.ExecProcess(m.opts.Site.Login(agent, folder), func(err error) tea.Msg {
+	cmd, done, err := m.opts.Site.Login(agent, folder)
+	if err != nil {
+		m.fail(err)
+		return nil
+	}
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		if err == nil {
+			err = done()
+		}
 		return actedMsg{"Login finished: " + agent, err}
 	})
 }
@@ -298,34 +408,106 @@ func (m *model) loginWorker() tea.Cmd {
 		m.say("Without a sandbox, the worker uses the login on this computer. Open " + m.request.Worker + " yourself to sign in.")
 		return nil
 	}
-	folder, err := m.opts.Folder(m.request.Dir, m.request.Worker)
-	if err != nil {
-		m.fail(err)
-		return nil
+	return m.login(m.request.Worker, "")
+}
+
+// workers lists who can start now, and who needs a login first. Without a
+// sandbox, it is who is installed on this computer; their logins are unknown.
+func (m *model) workers() (ready, others []string) {
+	if m.request.NoSandbox {
+		return m.opts.Installed(), nil
 	}
-	return m.login(m.request.Worker, folder)
+	for _, w := range m.opts.Workers {
+		if slices.Contains(m.site.SignedIn, w) {
+			ready = append(ready, w)
+		} else {
+			others = append(others, w)
+		}
+	}
+	return ready, others
+}
+
+// preferSignedIn picks a worker that can start, unless the user chose one.
+func (m *model) preferSignedIn() {
+	ready, _ := m.workers()
+	if !m.chosen && !m.running && len(ready) > 0 && !slices.Contains(ready, m.request.Worker) {
+		m.request.Worker = ready[0]
+	}
+}
+
+func (m *model) choose(name string) {
+	m.request.Worker, m.chosen = name, true
+	m.say(green.Render("✓ ") + name + " does the next task.")
 }
 
 func (m *model) chooseWorker(name string) tea.Cmd {
+	ready, others := m.workers()
+	switch {
+	case slices.Contains(ready, name):
+		m.choose(name)
+		return nil
+	case slices.Contains(others, name):
+		m.choose(name)
+		if m.siteKnown && m.siteErr == nil {
+			m.say(yellow.Render("! ") + name + " does not seem to be signed in. Type " + bold.Render("/login") + ".")
+		}
+		return nil
+	case name != "":
+		m.say(worker.Clean(name) + " is not available. Type /worker to see who is.")
+		return nil
+	}
 	d := &dialog{title: "Who does the next task?"}
-	for i, w := range m.opts.Workers {
-		if w == name {
-			m.request.Worker = w
-			m.say(green.Render("✓ ") + w + " does the next task.")
-			return nil
+	d.live = func() (string, []choice) {
+		ready, others := m.workers()
+		var out []choice
+		for _, w := range ready {
+			hint := "signed in"
+			if m.request.NoSandbox {
+				hint = "installed"
+			}
+			if w == m.request.Worker {
+				hint += ", chosen now"
+			}
+			out = append(out, choice{w, w, hint, func() tea.Cmd {
+				m.closeDialog(d)
+				m.choose(w)
+				m.refresh()
+				return nil
+			}})
 		}
-		hint := ""
-		if w == m.request.Worker {
-			hint, d.row = "now", i
+		if len(others) > 0 && m.siteKnown {
+			out = append(out, choice{"+", "Sign in to another…", strings.Join(others, ", "), func() tea.Cmd {
+				m.open(m.signIn(d))
+				return nil
+			}})
 		}
-		d.choices = append(d.choices, choice{w, w, hint, func() tea.Cmd {
-			m.closeDialog(d)
-			m.request.Worker = w
-			return nil
-		}})
+		if m.request.NoSandbox {
+			if len(ready) == 0 {
+				return "None of the workers is installed on this computer.", out
+			}
+			return "", out
+		}
+		return m.listText(len(ready), "Nobody is signed in yet."), out
 	}
 	m.open(d)
-	return nil
+	d.row = max(0, slices.Index(ready, m.request.Worker))
+	return m.load()
+}
+
+// signIn lists the workers without a known login, on top of the list parent.
+func (m *model) signIn(parent *dialog) *dialog {
+	d := &dialog{title: "Sign in to which worker?",
+		text: "Claude's login works in all projects. The others need one for each project."}
+	_, others := m.workers()
+	for _, w := range others {
+		d.choices = append(d.choices, choice{w, w, "", func() tea.Cmd {
+			m.closeDialog(d)
+			m.closeDialog(parent)
+			m.request.Worker, m.chosen = w, true
+			return m.login(w, "")
+		}})
+	}
+	return d
 }
 
 // warn explains the risks and waits for the user to accept them.
@@ -347,6 +529,7 @@ func (m *model) warn() {
 			m.closeDialog(d)
 			m.feel(idle)
 			m.request.NoSandbox = true
+			m.preferSignedIn()
 			m.say(red.Render("Workers now run without a sandbox.") + " Type /sandbox to go back.")
 			if m.request.Task != "" {
 				return m.start(m.request.Task)

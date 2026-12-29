@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -44,35 +45,14 @@ type record struct {
 // Open finds the repository that contains dir and reserves the worker's folder
 // for it, until Close.
 func Open(dir, worker string) (*Workspace, error) {
-	repo, err := git(dir, nil, "rev-parse", "--show-toplevel")
+	w, err := Find(dir, worker)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := git(repo, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		return nil, fmt.Errorf("%s has no commits yet; workers start from the last commit", repo)
+	if _, err := git(w.Repo, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return nil, fmt.Errorf("%s has no commits yet; workers start from the last commit", w.Repo)
 	}
-	state, err := stateDir()
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256([]byte(repo))
-	root := filepath.Join(state, "projects", hex.EncodeToString(sum[:4]), worker)
-	w := &Workspace{
-		// The last part is the project's name, because crisol ls shows it.
-		Folder: filepath.Join(root, "files", filepath.Base(repo)),
-		Repo:   repo,
-		root:   root,
-		Log:    filepath.Join(root, "log"),
-		store:  filepath.Join(root, "store.git"),
-	}
-	if err := os.MkdirAll(w.Folder, 0o700); err != nil {
-		return nil, err
-	}
-	// crisol lists folders without symbolic links.
-	if w.Folder, err = filepath.EvalSymlinks(w.Folder); err != nil {
-		return nil, err
-	}
-	w.lock, err = os.OpenFile(filepath.Join(root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	w.lock, err = os.OpenFile(filepath.Join(w.root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +66,127 @@ func Open(dir, worker string) (*Workspace, error) {
 	return w, nil
 }
 
+// Find is Open without the reservation, to read about a workspace that may be
+// in use. It must not be used to change the folder.
+func Find(dir, worker string) (*Workspace, error) {
+	repo, root, err := project(dir)
+	if err != nil {
+		return nil, err
+	}
+	root = filepath.Join(root, worker)
+	w := &Workspace{
+		// The last part is the project's name, because crisol ls shows it.
+		Folder: filepath.Join(root, "files", filepath.Base(repo)),
+		Repo:   repo,
+		root:   root,
+		Log:    filepath.Join(root, "log"),
+		store:  filepath.Join(root, "store.git"),
+	}
+	if err := os.MkdirAll(w.Folder, 0o700); err != nil {
+		return nil, err
+	}
+	// crisol lists folders without symbolic links.
+	w.Folder, err = filepath.EvalSymlinks(w.Folder)
+	return w, err
+}
+
+// project finds the repository that contains dir, and chispa's folder for it.
+func project(dir string) (repo, root string, err error) {
+	repo, err = git(dir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", err
+	}
+	state, err := stateDir()
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(repo))
+	return repo, filepath.Join(state, "projects", hex.EncodeToString(sum[:4])), nil
+}
+
 // Close lets another task use the folder.
 func (w *Workspace) Close() error { return w.lock.Close() }
+
+// SignedIn reports whether the worker's login worked the last time. Most logins
+// are kept inside the sandbox, where chispa cannot look.
+func (w *Workspace) SignedIn() bool {
+	_, err := os.Stat(w.signedInFile())
+	return err == nil
+}
+
+// SetSignedIn remembers whether the worker's login works.
+func (w *Workspace) SetSignedIn(yes bool) error {
+	if yes {
+		return os.WriteFile(w.signedInFile(), nil, 0o600)
+	}
+	if err := os.Remove(w.signedInFile()); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Silenced lists the connections that the user does not want to be asked about
+// in the project of dir.
+func Silenced(dir string) ([]string, error) {
+	file, err := silencedFile(dir)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return list, nil
+}
+
+// Silence adds a connection to that list, or removes it.
+func Silence(dir, connection string, yes bool) error {
+	list, err := Silenced(dir)
+	if err != nil {
+		return err
+	}
+	list = slices.DeleteFunc(list, func(c string) bool { return c == connection })
+	if yes {
+		list = append(list, connection)
+	}
+	file, err := silencedFile(dir)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, b, 0o600)
+}
+
+func silencedFile(dir string) (string, error) {
+	_, root, err := project(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "do-not-ask.json"), os.MkdirAll(root, 0o700)
+}
+
+// Model returns the model that the worker used last, or "" if unknown.
+func (w *Workspace) Model() string {
+	b, _ := os.ReadFile(filepath.Join(w.root, "model"))
+	return string(b)
+}
+
+// SetModel remembers the model that the worker uses.
+func (w *Workspace) SetModel(name string) error {
+	return os.WriteFile(filepath.Join(w.root, "model"), []byte(name), 0o600)
+}
+
+func (w *Workspace) signedInFile() string { return filepath.Join(w.root, "signed-in") }
 
 // Dirty reports whether the user has changes that the worker will not see.
 func (w *Workspace) Dirty() (bool, error) {

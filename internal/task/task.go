@@ -121,8 +121,15 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 			fmt.Fprintln(log, line)
 			last = append(last[max(0, len(last)-9):], string(line))
 		}
+		if m, ok := event.(worker.Model); ok {
+			_ = w.SetModel(string(m)) // only shown the next time
+		}
 		emit(event)
 	}, ask)
+	// Forgetting this only makes the list of workers less exact.
+	if signedOut := errors.Is(workErr, worker.ErrSignIn); signedOut || workErr == nil {
+		_ = w.SetSignedIn(!signedOut)
+	}
 	switch {
 	case errors.Is(workErr, worker.ErrSignIn) && r.NoSandbox:
 		return nil, fmt.Errorf("%w; open %s yourself and sign in there", workErr, r.Worker)
@@ -180,15 +187,6 @@ func rescue(w *workspace.Workspace, name string, emit func(any)) error {
 	}
 	emit(Notice("Files from an earlier task were not saved as a branch. They are now in " + dir + "."))
 	return nil
-}
-
-// FolderFor returns the folder where a worker works on the project in dir.
-func FolderFor(dir, worker string) (string, error) {
-	w, err := workspace.Open(dir, worker)
-	if err != nil {
-		return "", err
-	}
-	return w.Folder, w.Close()
 }
 
 func notSaved(w *workspace.Workspace, err error) error {

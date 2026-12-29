@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
@@ -22,14 +23,16 @@ import (
 
 // Options say what the screen starts with.
 type Options struct {
+	Version string // of chispa
+	Dir     string // where the user started chispa
 	Project string // name, for the title
 	Workers []string
 	Request task.Request // Task may be empty, to ask for it
 	// Run does a task. It is task.Run, except in tests.
 	Run  func(context.Context, task.Request, func(event any)) (*task.Result, error)
 	Site Controller
-	// Folder returns the folder of a worker's sandbox for the project.
-	Folder func(dir, worker string) (string, error)
+	// Installed lists the workers that can run without a sandbox.
+	Installed func() []string
 }
 
 // Outcome is what is left when the user closes the screen.
@@ -67,6 +70,7 @@ type model struct {
 	outcome Outcome
 
 	width, height int
+	fewColours    bool // too few to draw the mascot
 	all           bool // show everything, not only the first lines
 	items         []*item
 	tools         map[string]*item
@@ -82,10 +86,12 @@ type model struct {
 	stop    context.CancelCauseFunc
 	events  chan any
 
+	chosen bool   // the user picked the worker
 	folder string // where the worker works
 	frame  int    // counts time for the animation
 	since  int    // the frame in which the mood changed
 	mood   mood
+	demo   int // the frame in which the demo started, or 0
 
 	dialogs  []*dialog // the last one is on top
 	question *dialog   // the worker's open question, if any
@@ -117,11 +123,13 @@ func Show(o Options) (Outcome, error) {
 	return m.outcome, err
 }
 
-const placeholder = "What should the giants build?"
+const placeholder = "What should we build?"
 
 func newModel(o Options) *model {
 	m := &model{opts: o, seen: map[string]bool{}, request: o.Request, view: viewport.New(), input: textarea.New()}
-	if m.request.Worker == "" {
+	if m.request.Worker != "" {
+		m.chosen = true
+	} else {
 		m.request.Worker = o.Workers[0]
 	}
 	m.input.ShowLineNumbers = false
@@ -152,6 +160,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(10, m.width-4))
+		m.redraw()
+	case tea.ColorProfileMsg:
+		m.fewColours = msg.Profile < colorprofile.ANSI256
 		m.redraw()
 	case tea.KeyPressMsg:
 		if cmd, handled := m.key(msg); handled {
@@ -262,6 +273,10 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		if len(list) > 0 {
 			text = list[m.menu].name
 		}
+		switch strings.ToLower(text) {
+		case "exit", "quit", ":q": // as in a shell; no task is called that
+			text = "/quit"
+		}
 		if strings.HasPrefix(text, "/") {
 			m.input.Reset()
 			m.menu = 0
@@ -344,6 +359,15 @@ func (m *model) event(event any) {
 		return
 	case worker.Log:
 		m.detail = string(e)
+		return
+	case worker.Model:
+		if m.request.NoSandbox {
+			return
+		}
+		if m.site.Models == nil {
+			m.site.Models = map[string]string{}
+		}
+		m.site.Models[m.request.Worker] = string(e)
 		return
 	case task.Folder:
 		m.folder = string(e)
@@ -484,15 +508,11 @@ func (m *model) View() tea.View {
 	if m.width == 0 {
 		return tea.NewView("")
 	}
-	title := yellow.Bold(true).Render(" chispa") + dim.Render("  "+m.opts.Project+"  ·  ") + cyan.Render(m.request.Worker)
-	if p := m.request.Previous; p != nil {
-		title += dim.Render("  ·  continues " + p.Branch)
+	var parts []string
+	if m.roomy() {
+		parts = append(parts, m.top())
 	}
-	if m.request.NoSandbox {
-		title = red.Bold(true).Render(" NO SANDBOX ") + title
-	}
-	parts := []string{cut(title, m.width), dim.Render(strings.Repeat("─", m.width)), m.view.View(), m.foot()}
-	v := tea.NewView(strings.Join(append(parts, m.bottom()), "\n"))
+	v := tea.NewView(strings.Join(append(parts, m.view.View(), m.activity(), m.bottom(), m.status()), "\n"))
 	v.AltScreen = true
 	v.WindowTitle = "chispa · " + m.opts.Project
 	return v
@@ -517,60 +537,104 @@ func (m *model) bottom() string {
 	return box
 }
 
-// roomy reports whether the mascot fits.
+// roomy reports whether the mascot fits, and the terminal has the colours for it.
 func (m *model) roomy() bool {
-	return m.width >= 60 && m.height-2-lipgloss.Height(m.bottom())-mascotHeight >= 8
+	conversation := 8 // lines it needs
+	if m.dialog() != nil {
+		conversation = 5
+	}
+	return !m.fewColours && m.width >= 60 && m.height-3-lipgloss.Height(m.bottom())-mascotHeight >= conversation
 }
 
 func (m *model) viewHeight() int {
-	foot := 1
+	h := m.height - 2 - lipgloss.Height(m.bottom()) // the activity and the status
 	if m.roomy() {
-		foot = mascotHeight
+		h -= mascotHeight + 1
 	}
-	return max(1, m.height-2-foot-lipgloss.Height(m.bottom()))
+	return max(1, h)
 }
 
-// foot shows the mascot beside what it says, or one line if there is no room.
-func (m *model) foot() string {
-	mood := m.mood
-	says, detail := saying(mood, m.frame), ""
-	keys := "type a task, or / for commands"
-	if m.running {
-		elapsed := time.Since(m.started).Round(time.Second).String()
-		detail = elapsed + " · " + m.countSteps()
-		if m.phase != "" {
-			says, detail = m.phase, elapsed
-			if m.detail != "" {
-				detail += " · " + m.detail
-			}
+// top shows the mascot beside the version, the worker, the folder and what the
+// mascot says.
+func (m *model) top() string {
+	feels, at, title := m.mood, m.frame-m.since, ""
+	if m.demo > 0 {
+		if d, f, t, ok := demoAt(m.frame - m.demo); ok {
+			feels, at, title = d, f, t
 		}
-		if mood == working {
-			says += strings.Repeat(".", 1+m.frame/2%3)
-		}
-		keys = "esc stops the worker · / for commands"
 	}
-	if m.dialog() != nil {
-		keys = ""
+	art := strings.Split(drawMascot(feels, at), "\n")
+	version := m.opts.Version
+	if version != "" && version[0] >= '0' && version[0] <= '9' {
+		version = "v" + version
 	}
-	alert := ""
-	if n := len(m.site.Approvals); n > 0 && m.dialog() == nil {
-		alert = yellow.Bold(true).Render(fmt.Sprintf("! %s blocked: type /connections", plural(n, "connection")))
+	who := m.request.Worker
+	if model := m.site.Models[who]; model != "" && !m.request.NoSandbox {
+		who += " · " + model
 	}
-	if !m.roomy() {
-		line := " " + says + "  " + dim.Render(detail)
-		if alert != "" {
-			line = " " + alert
-		} else if !m.running {
-			line = " " + dim.Render(keys)
-		}
-		return cut(line, m.width)
+	if m.request.NoSandbox {
+		who += " · " + red.Render("directly on this computer")
+	} else {
+		who += dim.Render(" · in a sandbox")
 	}
-	text := []string{"", "", yellow.Render("❝ " + says + " ❞"), dim.Render(detail), alert, dim.Render(keys)}
-	art := strings.Split(drawMascot(mood, m.frame-m.since), "\n")
+	text := [mascotHeight]string{"", yellow.Bold(true).Render("chispa") + " " + dim.Render(version), who,
+		dim.Render(worker.Clean(m.opts.Dir)), cyan.Render(title), "❝ " + saying(feels, m.frame) + " ❞"}
 	for i := range art {
-		art[i] = cut(art[i]+" "+text[i], m.width)
+		art[i] = cut(art[i]+"  "+text[i], m.width)
 	}
-	return strings.Join(art, "\n")
+	return strings.Join(art, "\n") + "\n" + dim.Render(strings.Repeat("─", m.width))
+}
+
+// activity says, above the input, what happens now or what needs the user.
+func (m *model) activity() string {
+	alert := ""
+	n := 0
+	for _, a := range m.site.Approvals {
+		if a.Quiet == site.Ask {
+			n++
+		}
+	}
+	if n > 0 && m.dialog() == nil {
+		alert = yellow.Bold(true).Render(fmt.Sprintf(" ! %s blocked: type /connections", plural(n, "connection")))
+	}
+	if !m.running {
+		return cut(alert, m.width)
+	}
+	phase, detail := m.phase, m.detail
+	if phase == "" {
+		phase, detail = m.request.Worker+" is working", m.countSteps()
+	}
+	line := time.Since(m.started).Round(time.Second).String()
+	if detail != "" {
+		line += " · " + detail
+	}
+	dots := strings.Repeat(".", 1+m.frame/2%3)
+	return cut(alert+" "+yellow.Render(pad(phase+dots, lipgloss.Width(phase)+3))+dim.Render("  "+line+" · esc stops"), m.width)
+}
+
+// status says, below the input, who works and on what.
+func (m *model) status() string {
+	left := " " + cyan.Bold(true).Render("● "+m.request.Worker)
+	if m.request.NoSandbox {
+		left = " " + red.Bold(true).Render("NO SANDBOX") + " " + left
+	}
+	ready, _ := m.workers()
+	switch {
+	case !m.running && !m.request.NoSandbox && m.siteKnown && m.siteErr == nil && !slices.Contains(ready, m.request.Worker):
+		left += yellow.Render(" (not signed in: /login)")
+	case len(ready) > 1:
+		others := slices.DeleteFunc(slices.Clone(ready), func(w string) bool { return w == m.request.Worker })
+		left += dim.Render("  ○ " + strings.Join(others, "  ○ "))
+	}
+	left += dim.Render("  │  ") + m.opts.Project
+	if p := m.request.Previous; p != nil {
+		left += dim.Render("  │  continues " + p.Branch)
+	}
+	right := dim.Render("/ for commands ")
+	if gap := m.width - lipgloss.Width(left) - lipgloss.Width(right); gap >= 2 {
+		return left + strings.Repeat(" ", gap) + right
+	}
+	return cut(left, m.width)
 }
 
 func (m *model) countSteps() string { return plural(m.steps, "step") }

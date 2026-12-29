@@ -31,6 +31,14 @@ var local = map[string]struct {
 // LocalWorkers lists the workers that can run without a sandbox.
 func LocalWorkers() []string { return slices.Sorted(maps.Keys(local)) }
 
+// Installed lists the workers that are on this computer.
+func Installed() []string {
+	return slices.DeleteFunc(LocalWorkers(), func(name string) bool {
+		_, err := exec.LookPath(local[name].command[0])
+		return err != nil
+	})
+}
+
 func localCommand(name, folder string) (*exec.Cmd, error) {
 	l, ok := local[name]
 	if !ok {

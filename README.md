@@ -25,22 +25,37 @@ chispa
 Type a task and watch the worker: what it says, the commands it runs with their
 output, and its edits. The next task continues from the last result, without the
 worker's memory of the conversation; type `/new` to start from your last commit.
-Chispa and its giant, in the corner, show how it is going.
+The top shows the version, the worker with the model it used last, and the
+folder. The line at the bottom shows who works, who else is signed in, and the
+project.
 
-Type `/` for a menu of commands:
+Type `/` for a menu of commands. It also finds other words, such as `/exit` or
+`/agent`, and small typing mistakes:
 
 | Command | |
 |---|---|
 | `/connections` | allow or refuse connections that a sandbox was denied |
 | `/sandboxes` | all sbx sandboxes, also those you made with crisol or sbx: stop, delete, sign in |
-| `/worker` | choose who does the next task |
+| `/worker` | choose who does the next task, from the workers that are signed in, or sign in to another |
 | `/details` | show all output and changes, or only the first lines |
+| `/demo` | show every mood of the mascot, one by one |
 | `/login` | sign the worker in |
 | `/stop` | stop the worker and save what it has done; Esc does the same |
 
 When the worker's sandbox is refused a connection, chispa asks you at once.
 Allowing it applies to that sandbox and address only, and the worker has to try
-again.
+again. One lookup is allowed without asking, in crisol's sandboxes only:
+`_http._tcp.gateway.docker.internal:443`, which `apt` makes about the sandbox's
+own proxy.
+
+Choose "Do not ask again" to keep an address blocked without more questions in
+this project. Claude Code's optional telemetry, sent to Datadog, is treated like
+that by default. All of them stay in `/connections`, where you can change your
+mind.
+
+chispa knows Claude's and Copilot's logins from sbx. Other workers keep theirs
+inside each sandbox, so chispa lists them after a login or a task has worked
+there.
 
 To start with a task, or to use chispa in a script:
 

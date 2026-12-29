@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/chispero-labs/chispa/internal/site"
@@ -24,7 +25,8 @@ type screen struct {
 }
 
 func newScreen(t *testing.T, run func(context.Context, task.Request, func(any)) (*task.Result, error)) *screen {
-	s := &screen{t, newModel(Options{Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{}})}
+	s := &screen{t, newModel(Options{Version: "1.2.3", Dir: "/code/app", Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{},
+		Installed: func() []string { return []string{"kiro", "opencode"} }})}
 	s.Init()
 	s.loading = false // its command does not run here
 	s.Update(tea.WindowSizeMsg{Width: 80, Height: 44})
@@ -97,9 +99,7 @@ func TestConversation(t *testing.T) {
 		return &task.Result{Task: r.Task, Branch: fmt.Sprintf("chispa/%d", len(requests)), Summary: "main.go | 2 +-"}, nil
 	})
 	s.shows("I light the fire", "app", "claude")
-	s.submit("/worker")
-	s.do(tea.KeyDown)
-	s.do(tea.KeyEnter)
+	s.submit("/worker kiro")
 	s.submit("do it")
 	s.finishTask()
 	s.shows("› do it", "I will add main.go", "✓ write", "▸ test", "● $ go test", "… 14 more lines",
@@ -152,10 +152,10 @@ func TestStop(t *testing.T) {
 	}
 }
 
-type fakeSite struct{ calls []string }
+type fakeSite struct{ calls, signedIn []string }
 
 func (f *fakeSite) Load() (site.State, error) {
-	return site.State{
+	return site.State{SignedIn: f.signedIn,
 		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks",
 			Options: []site.Option{{ID: "allow", Label: "Allow"}, {ID: "dismiss", Label: "Dismiss"}}}},
 		Sandboxes: []site.Sandbox{
@@ -163,10 +163,17 @@ func (f *fakeSite) Load() (site.State, error) {
 			{Name: "mine", Agent: "shell", Status: "stopped", Folder: "/x"}},
 	}, nil
 }
-func (f *fakeSite) Stop(name string) error           { f.calls = append(f.calls, "stop "+name); return nil }
-func (f *fakeSite) Remove(name string) error         { f.calls = append(f.calls, "rm "+name); return nil }
-func (f *fakeSite) Answer(id, o string) error        { f.calls = append(f.calls, id+" "+o); return nil }
-func (f *fakeSite) Login(a, folder string) *exec.Cmd { return exec.Command("true") }
+func (f *fakeSite) Stop(name string) error    { f.calls = append(f.calls, "stop "+name); return nil }
+func (f *fakeSite) Remove(name string) error  { f.calls = append(f.calls, "rm "+name); return nil }
+func (f *fakeSite) Answer(id, o string) error { f.calls = append(f.calls, id+" "+o); return nil }
+func (f *fakeSite) Silence(c string, yes bool) error {
+	f.calls = append(f.calls, fmt.Sprint("silence ", c, " ", yes))
+	return nil
+}
+func (f *fakeSite) Login(a, folder string) (*exec.Cmd, func() error, error) {
+	f.calls = append(f.calls, "login "+a)
+	return exec.Command("true"), func() error { return nil }, nil
+}
 
 func TestCommandMenu(t *testing.T) {
 	s := newScreen(t, nil)
@@ -193,12 +200,101 @@ func TestCommandMenu(t *testing.T) {
 	s.shows("/new has to wait until the task ends")
 }
 
+func TestCommandSearch(t *testing.T) {
+	for text, want := range map[string]string{
+		"/quit": "/quit", "/exit": "/quit", "/ex": "/quit", "/EXIT": "/quit", "/q": "/quit", "/qiut": "/quit", "/exti": "/quit",
+		"/agent": "/worker", "/clear": "/new", "/cancel": "/stop", "/verbose": "/details", "/yolo": "/nosandbox", "/sandbox": "/sandbox",
+		"/sandboxs": "/sandboxes", "/conections": "/connections", "/signin": "/login", "/?": "/help", "/s": "/sandboxes", "/computer": "/nosandbox",
+		"/xyzzy": "",
+	} {
+		got := ""
+		if found := search(text); len(found) > 0 {
+			got = found[0].name
+		}
+		if got != want {
+			t.Errorf("%s finds %q first, want %q", text, got, want)
+		}
+	}
+	seen := map[string]string{}
+	for _, c := range commands() {
+		for _, w := range append(strings.Fields(c.also), c.name[1:]) {
+			if other := seen[w]; other != "" {
+				t.Errorf("%q means both %s and %s", w, other, c.name)
+			}
+			seen[w] = c.name
+		}
+	}
+
+	s := newScreen(t, nil)
+	s.typeText("/exi")
+	s.shows("❯ /quit", "(exit) close chispa")
+	s.do(tea.KeyEscape)
+	s.submit("/agent kiro")
+	if s.request.Worker != "kiro" {
+		t.Error("/agent kiro did not choose kiro")
+	}
+	s.submit("/wroker claude")
+	s.shows("Did you mean /worker?")
+	for _, text := range []string{"/exit", "exit", "Quit"} {
+		s.typeText(text)
+		if cmd := s.press(tea.KeyEnter, 0); cmd == nil || s.running {
+			t.Errorf("%q does not close chispa", text)
+		}
+	}
+}
+
+func TestWorkers(t *testing.T) {
+	s := newScreen(t, nil)
+	fake := s.opts.Site.(*fakeSite)
+	fake.signedIn = []string{"kiro"}
+	state, _ := fake.Load()
+	s.Update(siteMsg{state: state})
+	s.shows("● kiro") // claude cannot start
+	s.submit("/worker")
+	s.shows("❯ 1. kiro", "signed in, chosen now", "2. Sign in to another…  claude")
+	s.do(tea.KeyDown)
+	s.press(tea.KeyEnter, 0)
+	s.shows("Sign in to which worker?", "❯ 1. claude")
+	s.press(tea.KeyEnter, 0)
+	if len(fake.calls) != 1 || fake.calls[0] != "login claude" || s.dialog() != nil {
+		t.Errorf("calls = %v, dialog = %v", fake.calls, s.dialog())
+	}
+	s.shows("● claude (not signed in: /login)")
+	fake.signedIn = []string{"claude", "kiro"}
+	state, _ = fake.Load()
+	s.Update(siteMsg{state: state})
+	s.shows("● claude  ○ kiro  │  app", "/ for commands")
+
+	// The user's choice stays, even without a login.
+	s.submit("/worker kiro")
+	state.SignedIn = []string{"claude"}
+	s.Update(siteMsg{state: state})
+	s.shows("● kiro (not signed in: /login)")
+
+	s.request.NoSandbox = true
+	s.submit("/worker")
+	s.shows("NO SANDBOX", "1. kiro", "installed", "2. opencode")
+}
+
+func TestLayout(t *testing.T) {
+	s := newScreen(t, nil)
+	s.event(worker.Model("Big 5, medium effort"))
+	s.shows("chispa v1.2.3", "claude · Big 5, medium effort · in a sandbox", "/code/app")
+	lines := strings.Split(ansi.Strip(s.View().Content), "\n")
+	if top := strings.Join(lines[:mascotHeight], "\n"); !strings.Contains(top, "chispa") || !strings.Contains(top, "❝") {
+		t.Errorf("the mascot is not at the top:\n%s", top)
+	}
+	if last := lines[len(lines)-1]; !strings.Contains(last, "● claude") || !strings.Contains(last, "app") {
+		t.Errorf("the last line is not the status: %q", last)
+	}
+}
+
 func TestSections(t *testing.T) {
 	s := newScreen(t, nil)
 	s.submit("/connections")
 	s.shows("Blocked connections", "❯ 1. go.dev:443  asked by crisol-claude-app-1")
 	s.do(tea.KeyEnter)
-	s.shows("Allow a connection to go.dev:443?", "why it asks", "❯ 1. Allow", "2. Dismiss", "3. Decide later")
+	s.shows("Allow a connection to go.dev:443?", "why it asks", "❯ 1. Allow", "2. Dismiss", "3. Do not ask again", "4. Decide later")
 	s.do(tea.KeyEnter)
 	s.shows("✓ Allow: go.dev:443")
 	s.do(tea.KeyEscape)
@@ -245,10 +341,42 @@ func TestBlockedConnectionAsks(t *testing.T) {
 		t.Fatal("answered by accident")
 	}
 	s.wait()
-	s.press('3', 0) // later
+	s.press('4', 0) // later
 	s.Update(siteMsg{state: state})
 	if s.dialog() != nil {
 		t.Error("asked twice")
+	}
+}
+
+func TestQuietConnections(t *testing.T) {
+	s := newScreen(t, nil)
+	state, _ := s.opts.Site.Load()
+	s.running, s.folder = true, "/s/chispa/projects/1/claude/files/app"
+	for quiet, hint := range map[site.Quiet]string{site.Telemetry: "telemetry, blocked by default", site.Silenced: "you chose not to be asked"} {
+		state.Approvals[0].Quiet = quiet
+		s.Update(siteMsg{state: state})
+		if s.dialog() != nil || strings.Contains(ansi.Strip(s.View().Content), "blocked:") {
+			t.Errorf("chispa asks about a quiet connection (%d)", quiet)
+		}
+		s.connections()
+		s.shows(hint)
+		s.do(tea.KeyEscape)
+	}
+	state.Approvals[0].Quiet = site.Silenced
+	s.Update(siteMsg{state: state})
+	s.connections()
+	s.do(tea.KeyEnter)
+	s.shows("1. Allow", "3. Ask me again")
+	s.dialogs, s.running = nil, false
+
+	state.Approvals[0].Quiet = site.Ask
+	s.Update(siteMsg{state: state})
+	s.connections()
+	s.do(tea.KeyEnter)
+	s.do('3')
+	s.shows("chispa will not ask again: go.dev:443")
+	if got := fmt.Sprint(s.opts.Site.(*fakeSite).calls); got != "[silence go.dev:443 true]" {
+		t.Errorf("calls = %s", got)
 	}
 }
 
@@ -319,7 +447,25 @@ func TestNoSandbox(t *testing.T) {
 }
 
 func TestMascotKeepsItsSize(t *testing.T) {
+	if len(drawings) != len(pace) {
+		t.Errorf("%d moods have drawings, want %d", len(drawings), len(pace))
+	}
 	for m, frames := range drawings {
+		for i, rows := range frames {
+			if len(rows) != 2*mascotHeight {
+				t.Fatalf("mood %d, drawing %d has %d rows", m, i, len(rows))
+			}
+			for _, row := range rows {
+				if len(row) != mascotWidth {
+					t.Fatalf("mood %d, drawing %d: %q is %d wide", m, i, row, len(row))
+				}
+				for _, p := range []byte(row) {
+					if p != '.' && pixels[p] == "" {
+						t.Errorf("mood %d, drawing %d: no colour for %q", m, i, p)
+					}
+				}
+			}
+		}
 		for i := range len(frames) * pace[m] {
 			lines := strings.Split(ansi.Strip(drawMascot(m, i)), "\n")
 			if len(lines) != mascotHeight {
@@ -334,6 +480,54 @@ func TestMascotKeepsItsSize(t *testing.T) {
 		if len(sayings[m]) == 0 {
 			t.Errorf("mood %d has nothing to say", m)
 		}
+	}
+}
+
+func TestWaitingEyes(t *testing.T) {
+	drawn := map[int]int{}
+	for i := range 60 {
+		drawn[waiting(i)]++
+	}
+	for d := range drawn {
+		if d >= len(drawings[idle]) {
+			t.Errorf("there is no drawing %d", d)
+		}
+	}
+	if open := drawn[0] + drawn[1]; open < 45 || drawn[2] == 0 || drawn[4]+drawn[5] == 0 {
+		t.Errorf("drawings shown: %v", drawn)
+	}
+}
+
+func TestDemo(t *testing.T) {
+	s := newScreen(t, nil)
+	s.Update(tickMsg{})
+	s.submit("/demo")
+	shown := map[string]bool{}
+	for range 200 {
+		for _, d := range demo {
+			if strings.Contains(ansi.Strip(s.top()), ": "+d.name) {
+				shown[d.name] = true
+			}
+		}
+		s.Update(tickMsg{})
+	}
+	if len(shown) != len(drawings) {
+		t.Errorf("the demo showed %v", shown)
+	}
+	if strings.Contains(ansi.Strip(s.top()), "demo") {
+		t.Error("the demo does not end")
+	}
+}
+
+func TestFewColours(t *testing.T) {
+	s := newScreen(t, nil)
+	s.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI})
+	if s.roomy() {
+		t.Error("the mascot is drawn without the colours for its face")
+	}
+	s.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
+	if !s.roomy() {
+		t.Error("the mascot is missing with 256 colours")
 	}
 }
 
