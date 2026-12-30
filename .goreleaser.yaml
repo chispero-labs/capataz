@@ -20,6 +20,9 @@ archives:
 checksum:
   name_template: checksums.txt
 
+release:
+  prerelease: auto # mark tags such as v0.1.0-rc.1 as pre-releases
+
 homebrew_casks:
   - name: chispa
     binaries: [chispa]
