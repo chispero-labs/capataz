@@ -29,8 +29,8 @@ you ── lead agent (your own Claude Code, or another MCP client)
 - **Checks run in the worker's sandbox.** Tests written by a worker are
   untrusted code.
 
-chispa uses `github.com/coder/acp-go-sdk`, and Bubble Tea for the screen. To evaluate later:
-`github.com/modelcontextprotocol/go-sdk` and `github.com/BurntSushi/toml`.
+chispa uses `github.com/coder/acp-go-sdk`, `github.com/modelcontextprotocol/go-sdk`,
+and Bubble Tea for the screen. To evaluate later: `github.com/BurntSushi/toml`.
 
 ## Milestones
 
@@ -54,13 +54,17 @@ copy is unchanged.
 ### v0.2.0: a lead that delegates
 
 - `chispa mcp` serves the tools above, one worker at a time.
-- `delegate` returns a task id at once, and the lead asks for the result. MCP
-  clients limit how long a tool call can take: Claude Code, for example, ends a
-  call to a local server after 30 minutes without progress.
+- `delegate` returns a task id at once, and the lead asks for the result, which waits
+  50 seconds unless the lead chooses another time. MCP clients limit how long a
+  call can take: Claude Code, for example, ends a call to a local server after 30
+  minutes without progress.
+- A task can start from the branch of an earlier one.
 - `chispa setup claude` registers the server, after showing the change.
 - Tasks and their logs are kept in `~/.local/state/chispa`.
 
 Done when: Claude Code hands a task to a different agent and uses the result.
+
+Built, and tested with fake workers. The real trial is still to do.
 
 ### v0.3.0: checking the work
 
@@ -116,6 +120,8 @@ notarized, and at least two people other than the author use it.
   plan covers the use. chispa adds them up only until it closes.
 - **crisol keeps the choice between API keys**, in its configuration, which chispa
   does not edit.
+- **A lead cannot weaken the sandbox.** The MCP tools have no option to run without
+  one, to choose the mode or to allow a connection. Those stay with the user.
 - **Unsaved work is rescued** before a folder is refilled: as a branch, or moved
   aside if that fails.
 - **chispa calls sbx directly** to list and stop sandboxes and to answer blocked

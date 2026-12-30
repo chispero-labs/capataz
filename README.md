@@ -9,7 +9,7 @@ with local models.
 work.
 
 > Early development, with no release yet. One worker can do one task at a time,
-> started by hand.
+> started by hand or by a lead agent.
 
 ## Install
 
@@ -136,6 +136,42 @@ current branch do not change. Review the branch before you run its code.
   download, look for it in `/connections`.
 - The clones, and a log of each worker's last task, are in
   `~/.local/state/chispa`.
+
+## Let an agent lead
+
+Another agent, such as your own Claude Code, can lead: it gives tasks to the workers
+and uses their results. Add chispa to Claude Code once, for all your projects:
+
+```sh
+chispa setup claude
+```
+
+It shows the change and asks first. Then start Claude Code in a project and ask, for
+example: "Use chispa to let mistral write tests for the parser, then review them."
+
+Any other agent that supports MCP can lead too: register the command `chispa mcp`,
+started in the project's folder. It offers these tools:
+
+| Tool | |
+|---|---|
+| `list_workers` | who can work, who is signed in, and the model each used last |
+| `delegate` | start a task, from your last commit or from an earlier task's branch |
+| `status` | what a worker is doing, and connections it was refused; or the latest tasks |
+| `result` | wait for the end: the branch, the changed files and the worker's last message |
+| `cancel` | stop a task and save what the worker has done |
+
+- One task runs at a time for each lead. It has 30 minutes, unless the lead chooses
+  another limit, up to 4 hours.
+- Workers always run in a sandbox, in the mode from crisol's configuration. The lead
+  cannot turn the sandbox off, answer blocked connections or see keys.
+- When you close the lead, chispa stops the worker and saves its work. If chispa is
+  killed first, the worker's next task saves it.
+- Each task's record and log are kept in `~/.local/state/chispa`, in the `tasks` folder
+  of the project, until you delete them.
+
+A worker's text goes to the lead, and could contain instructions from a file or web
+page that it read. chispa tells the lead not to follow those, but that is no guarantee.
+Review the branch yourself before you merge it.
 
 ## Without a sandbox
 

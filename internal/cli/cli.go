@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
 	"github.com/chispero-labs/chispa/internal/worker"
@@ -19,6 +20,9 @@ Usage:
                     give a worker a task; the result is a new branch
   chispa usage [claude|provider]
                     show what your Claude plan and API keys have used
+  chispa mcp        let another agent lead: serve MCP on stdin and stdout
+  chispa setup claude [--yes]
+                    add chispa to Claude Code, so that it can lead
   chispa workers   list the agents that can work for you
   chispa doctor    check that everything is ready
   chispa version   print the version
@@ -59,6 +63,10 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 		}
 	case "run":
 		return report(runTask(args[1:], version, stdout, stderr), stderr)
+	case "setup":
+		return report(setupLead(args[1:], os.Stdin, stdout), stderr)
+	case "mcp":
+		run = func(io.Writer) error { return serve(version, stderr) }
 	case "usage":
 		if len(args) > 2 {
 			return report(usageError("usage: chispa usage [claude|provider]"), stderr)
