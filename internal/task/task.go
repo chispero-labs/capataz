@@ -27,10 +27,14 @@ type Request struct {
 	// user's last commit.
 	Previous *Result
 	// NoSandbox runs the agent directly on this computer. It can then do
-	// everything the user can. Ask answers its requests for permission; nil
-	// refuses them.
+	// everything the user can, so the mode is always worker.Ask.
 	NoSandbox bool
-	Ask       func(context.Context, worker.Question) string
+	// Mode is when the worker asks for permission. Empty keeps what crisol's
+	// configuration says.
+	Mode worker.Mode
+	// Ask answers requests for permission in the mode worker.Ask; nil refuses
+	// them.
+	Ask func(context.Context, worker.Question) string
 }
 
 // Result is what a worker changed.
@@ -45,7 +49,7 @@ type (
 	// Phase says what chispa itself is doing.
 	Phase string
 	// Notice is something that the user should know.
-	Notice string
+	Notice = worker.Notice
 	// Folder is where the worker works.
 	Folder string
 )
@@ -55,10 +59,11 @@ type (
 func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) {
 	stop := func(folder string) error { return crisol.Stop(r.Worker, folder) }
 	command := func(folder string) (*exec.Cmd, error) { return crisol.ACP(r.Worker, folder), nil }
-	key := r.Worker
+	key, mode := r.Worker, r.Mode
 	if r.NoSandbox {
 		stop = func(string) error { return nil }
 		command = func(folder string) (*exec.Cmd, error) { return localCommand(r.Worker, folder) }
+		mode = worker.Ask
 		key += "-no-sandbox" // never the folder that a sandbox shares
 	}
 	w, err := workspace.Open(r.Dir, key)
@@ -107,16 +112,13 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 	}
 	defer log.Close()
 	var last []string
-	var ask func(worker.Question) string
-	if r.NoSandbox {
-		ask = func(q worker.Question) string {
-			if r.Ask == nil {
-				return ""
-			}
-			return r.Ask(ctx, q)
+	ask := func(q worker.Question) string {
+		if r.Ask == nil {
+			return ""
 		}
+		return r.Ask(ctx, q)
 	}
-	workErr := worker.Run(ctx, cmd, w.Folder, prompt, func(event any) {
+	workErr := worker.Run(ctx, cmd, w.Folder, prompt, mode, func(event any) {
 		if line, ok := event.(worker.Log); ok {
 			fmt.Fprintln(log, line)
 			last = append(last[max(0, len(last)-9):], string(line))

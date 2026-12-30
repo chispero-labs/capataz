@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/chispero-labs/chispa/internal/crisol"
 	"github.com/chispero-labs/chispa/internal/worker"
 	"github.com/chispero-labs/chispa/internal/workspace"
 )
@@ -23,6 +24,7 @@ type State struct {
 	Approvals []Approval
 	SignedIn  []string          // the workers that can start on this project
 	Models    map[string]string // what each worker used last, if known
+	Keys      []crisol.Key      // API keys kept on this computer
 }
 
 // Sandbox is one sbx sandbox.
@@ -36,6 +38,7 @@ type Approval struct {
 	ID, Sandbox, Title, Detail string
 	Options                    []Option
 	Quiet                      Quiet
+	Here                       bool // asked by a sandbox of this project
 }
 
 // Quiet says why chispa does not ask about a blocked connection.
@@ -60,6 +63,14 @@ type Site struct {
 // hostLogins are the sbx names of the logins that are kept on the host. The
 // others are kept inside each sandbox.
 var hostLogins = map[string]string{"claude": "anthropic", "copilot": "copilot"}
+
+// keyed are the providers whose API keys crisol gives to each worker.
+var keyed = map[string][]string{
+	"kiro":     {"kiro"},
+	"lumo":     {"lumo"},
+	"mistral":  {"mistral"},
+	"opencode": {"anthropic", "google", "groq", "mistral", "openai", "openrouter", "xai"},
+}
 
 // harmless is what apt looks up, whenever it runs, about the sandbox's own
 // proxy. It leads nowhere else, so there is nothing for the user to decide.
@@ -122,11 +133,21 @@ func (s Site) Load() (State, error) {
 			a.Quiet = Telemetry
 		}
 	}
-	return state, errors.Join(err, silencedErr, s.loadWorkers(&state))
+	err = errors.Join(err, silencedErr, s.loadWorkers(&state))
+	slices.SortStableFunc(state.Approvals, func(a, b Approval) int {
+		switch {
+		case a.Here == b.Here:
+			return 0
+		case a.Here:
+			return -1
+		}
+		return 1
+	})
+	return state, err
 }
 
 // loadWorkers finds each worker's model, and the workers with a login: on the
-// host, or in a sandbox where it worked the last time.
+// host, as an API key, or in a sandbox where it worked the last time.
 func (s Site) loadWorkers(state *State) error {
 	out, err := sbx("secret", "ls", "--json")
 	if err != nil {
@@ -137,6 +158,9 @@ func (s Site) loadWorkers(state *State) error {
 	}
 	if err := json.Unmarshal([]byte(out), &list); err != nil {
 		return fmt.Errorf("unexpected output from sbx secret ls: %w", err)
+	}
+	if state.Keys, err = crisol.Keys(); err != nil {
+		return err
 	}
 	state.Models = map[string]string{}
 	for _, name := range s.Workers {
@@ -152,10 +176,20 @@ func (s Site) loadWorkers(state *State) error {
 			if b.Crisol && b.Agent == name && b.Folder == w.Folder {
 				box = b.Name
 			}
+			// The second is a sandbox that crisol or sbx opened in the project itself.
+			if b.Folder != "" && (b.Folder == w.Folder || b.Folder == w.Repo) {
+				for i := range state.Approvals {
+					a := &state.Approvals[i]
+					a.Here = a.Here || a.Sandbox == b.Name
+				}
+			}
 		}
 		ok := box != "" && w.SignedIn()
 		for _, l := range list.Secrets {
 			ok = ok || l.Name == hostLogins[name] && (l.Scope == "global" || box != "" && l.Scope == box)
+		}
+		for _, k := range state.Keys {
+			ok = ok || slices.Contains(keyed[name], k.Provider)
 		}
 		if ok {
 			state.SignedIn = append(state.SignedIn, name)
@@ -209,6 +243,18 @@ func (s Site) Login(agent, folder string) (cmd *exec.Cmd, done func() error, err
 		done = func() error { return w.SetSignedIn(true) }
 	}
 	return exec.Command("crisol", "login", agent, folder), done, nil
+}
+
+// AddKey returns a command that stores an API key. It needs the terminal.
+func (Site) AddKey(k crisol.Key) *exec.Cmd { return crisol.AddKey(k) }
+
+// RemoveKey deletes an API key.
+func (Site) RemoveKey(k crisol.Key) error { return crisol.RemoveKey(k) }
+
+// Usage reports what the Claude plan and the API keys have used.
+func (Site) Usage() (string, error) {
+	out, err := crisol.Usage()
+	return worker.Clean(out), err
 }
 
 // parseApprovals reads the table from sbx policy approval ls. Its columns start

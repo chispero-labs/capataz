@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// MinVersion is the first crisol whose Claude sandboxes include an ACP adapter.
-const MinVersion = "0.1.1"
+// MinVersion is the first crisol with several API keys and usage.
+const MinVersion = "0.2.0"
 
 // Agents lists the agents that crisol can run.
 func Agents() ([]string, error) {
@@ -95,6 +96,52 @@ func explain(command string, stderr []byte, err error) error {
 		return fmt.Errorf("crisol %s: %w", command, err)
 	}
 }
+
+// Providers are the services that crisol keeps API keys for.
+var Providers = []string{"anthropic", "google", "groq", "kiro", "lumo", "mistral", "openai", "openrouter", "xai"}
+
+// DefaultKey is the name of a key that is stored without one.
+const DefaultKey = "default"
+
+// Key names an API key that crisol keeps. Nobody but sbx can read the key.
+type Key struct{ Provider, Name string }
+
+// Keys lists the stored API keys.
+func Keys() ([]Key, error) {
+	out, err := output("key", "ls")
+	return parseKeys(out), err
+}
+
+// parseKeys reads lines such as "mistral    personal, work".
+func parseKeys(out string) []Key {
+	var keys []Key
+	for line := range strings.Lines(out) {
+		provider, names, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if !slices.Contains(Providers, provider) {
+			continue // the message that there are none
+		}
+		for name := range strings.SplitSeq(names, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				keys = append(keys, Key{provider, name})
+			}
+		}
+	}
+	return keys
+}
+
+// AddKey returns a command that asks for an API key and stores it, in place of
+// one with the same name. It needs the terminal.
+func AddKey(k Key) *exec.Cmd { return exec.Command("crisol", "key", "add", k.Provider, k.Name) }
+
+// RemoveKey deletes a stored API key.
+func RemoveKey(k Key) error {
+	_, err := output("key", "rm", k.Provider, k.Name)
+	return err
+}
+
+// Usage reports what the Claude plan and the stored API keys have used, or only
+// what: claude or a provider. It is slow, because crisol asks from sandboxes.
+func Usage(what ...string) (string, error) { return output(append([]string{"usage"}, what...)...) }
 
 // ACP returns a command that serves an agent over ACP, in the sandbox for
 // folder. It creates the sandbox if there is none.

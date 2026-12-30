@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/chispero-labs/chispa/internal/crisol"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/worker"
@@ -152,11 +153,14 @@ func TestStop(t *testing.T) {
 	}
 }
 
-type fakeSite struct{ calls, signedIn []string }
+type fakeSite struct {
+	calls, signedIn []string
+	keys            []crisol.Key
+}
 
 func (f *fakeSite) Load() (site.State, error) {
-	return site.State{SignedIn: f.signedIn,
-		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks",
+	return site.State{SignedIn: f.signedIn, Keys: f.keys,
+		Approvals: []site.Approval{{ID: "n:1", Sandbox: "crisol-claude-app-1", Title: "go.dev:443", Detail: "why it asks", Here: true,
 			Options: []site.Option{{ID: "allow", Label: "Allow"}, {ID: "dismiss", Label: "Dismiss"}}}},
 		Sandboxes: []site.Sandbox{
 			{Name: "crisol-claude-app-1", Agent: "claude", Status: "running", Folder: "/s/chispa/projects/1/claude/files/app", Crisol: true},
@@ -173,6 +177,157 @@ func (f *fakeSite) Silence(c string, yes bool) error {
 func (f *fakeSite) Login(a, folder string) (*exec.Cmd, func() error, error) {
 	f.calls = append(f.calls, "login "+a)
 	return exec.Command("true"), func() error { return nil }, nil
+}
+
+func (f *fakeSite) AddKey(k crisol.Key) *exec.Cmd {
+	f.calls = append(f.calls, "add "+k.Provider+"/"+k.Name)
+	return exec.Command("true")
+}
+func (f *fakeSite) RemoveKey(k crisol.Key) error {
+	f.calls = append(f.calls, "remove "+k.Provider+"/"+k.Name)
+	return nil
+}
+func (f *fakeSite) Usage() (string, error) {
+	return "claude   Session   8% used\nkiro     credits   3 of 50 used", errors.New("mistral did not answer")
+}
+
+func TestModes(t *testing.T) {
+	var modes []worker.Mode
+	answer := ""
+	s := newScreen(t, func(ctx context.Context, r task.Request, emit func(any)) (*task.Result, error) {
+		modes = append(modes, r.Mode)
+		if r.Mode == worker.Ask {
+			answer = r.Ask(ctx, worker.Question{Tool: worker.Tool{Command: "rm x"}, Options: []worker.Option{{ID: "yes", Label: "Allow"}}})
+		} else {
+			emit(worker.Mode(worker.Skip)) // the worker does not have the mode
+		}
+		return nil, nil
+	})
+	s.submit("/mode")
+	s.shows("❯ 1. default", "chosen now", "3. ask")
+	s.do('2')
+	s.shows("claude · auto mode · in a sandbox")
+	s.submit("go")
+	s.finishTask()
+	s.shows("claude · skip mode · in a sandbox")
+	s.submit("/mode nope")
+	s.shows("I don't know the mode nope")
+	s.submit("/mode ask")
+	s.submit("go")
+	for s.question == nil {
+		s.Update(s.listen()())
+	}
+	s.shows("The worker wants to do this in its sandbox", "$ rm x", "Allow this in the sandbox?")
+	s.wait()
+	s.press(tea.KeyEnter, 0)
+	s.finishTask()
+	if got := fmt.Sprint(modes, answer); got != "[auto ask]yes" && got != "[auto ask] yes" {
+		t.Errorf("modes and answer = %s", got)
+	}
+	s.request.NoSandbox = true
+	s.submit("/mode skip")
+	s.shows("Without a sandbox, workers always ask")
+	if s.request.Mode != worker.Ask {
+		t.Error("the mode changed without a sandbox")
+	}
+}
+
+func TestKeys(t *testing.T) {
+	s := newScreen(t, nil)
+	fake := s.opts.Site.(*fakeSite)
+	fake.keys = []crisol.Key{{Provider: "anthropic", Name: "default"}, {Provider: "mistral", Name: "home"}, {Provider: "mistral", Name: "work"}}
+	s.submit("/keys")
+	s.shows("❯ 1. anthropic/default", "2. mistral/home", "one of 2 keys", "4. Add a key…", "config.toml")
+	s.do('3')
+	s.shows("Delete the key mistral/work?", "❯ 1. No, keep it")
+	s.do('2')
+	s.shows("✓ Deleted the key mistral/work")
+	s.do('4')
+	s.shows("A key for which provider?", "/keys add anthropic <name>")
+	s.press('1', 0) // would replace a key
+	s.press('6', 0)
+	if s.dialog() != nil {
+		t.Error("the dialogs stay open")
+	}
+	s.typeText("/keys add mistral play")
+	s.press(tea.KeyEnter, 0)
+	s.submit("/keys add nobody")
+	s.shows("The providers are anthropic,")
+	if got := strings.Join(fake.calls, ", "); got != "remove mistral/work, add mistral/default, add mistral/play" {
+		t.Errorf("calls = %s", got)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	cost := 0.5
+	s := newScreen(t, func(_ context.Context, _ task.Request, emit func(any)) (*task.Result, error) {
+		emit(worker.Spend{Amount: cost / 2, Currency: "USD"})
+		emit(worker.Spend{Amount: cost, Currency: "USD"}) // cumulative
+		return nil, nil
+	})
+	for range 2 {
+		s.submit("go")
+		s.finishTask()
+	}
+	s.shows("0 steps, about $0.50 at API prices. No files changed.")
+	s.submit("/usage")
+	s.shows("claude     about $1.00 at API prices", "8% used", "3 of 50 used", "✗ mistral did not answer")
+	cost = 0
+	s.submit("go")
+	s.finishTask()
+	if s.spent["claude USD"].Amount != 1 {
+		t.Errorf("spent = %v", s.spent)
+	}
+}
+
+func TestCommandsKeepTheMascotBusy(t *testing.T) {
+	s := newScreen(t, nil)
+	s.typeText("/usage")
+	usage := s.press(tea.KeyEnter, 0)
+	if s.mood != working {
+		t.Errorf("mood during /usage = %d", s.mood)
+	}
+	s.Update(s.act("Stopped x", func() error { return nil })())
+	if s.mood != working {
+		t.Error("the mascot rests while /usage still runs")
+	}
+	s.Update(usage()) // one provider fails
+	if s.mood != upset {
+		t.Errorf("mood after a failure = %d", s.mood)
+	}
+	s.Update(s.act("Stopped x", func() error { return nil })())
+	if s.mood != happy || s.busy != 0 {
+		t.Errorf("mood = %d, busy = %d", s.mood, s.busy)
+	}
+}
+
+func TestConnectionsOfOtherProjects(t *testing.T) {
+	s := newScreen(t, nil)
+	s.Update(siteMsg{state: site.State{Approvals: []site.Approval{{ID: "1", Title: "here.example", Here: true}, {ID: "2", Title: "there.example"}}}})
+	hidden := func(text string) {
+		t.Helper()
+		if strings.Contains(ansi.Strip(s.View().Content), text) {
+			t.Errorf("the screen shows %q", text)
+		}
+	}
+	s.connections()
+	s.shows("in this project", "1. here.example", "2. Show all sandboxes…", "1 more connection")
+	hidden("there.example")
+	s.press('2', 0)
+	s.shows("in all sandboxes", "here.example", "2. there.example", "3. Show only this project")
+	s.press('3', 0)
+	s.shows("in this project")
+	hidden("there.example")
+}
+
+func TestSayingSomethingDoesNotBreakTheText(t *testing.T) {
+	s := newScreen(t, nil)
+	s.event(worker.Text{Text: "before"})
+	s.refresh()
+	s.say("between")
+	s.event(worker.Text{Text: "after"})
+	s.refresh()
+	s.shows("before", "between", "after")
 }
 
 func TestCommandMenu(t *testing.T) {
@@ -333,6 +488,10 @@ func TestBlockedConnectionAsks(t *testing.T) {
 		t.Fatal("a dialog opened while the user was typing")
 	}
 	s.shows("! 1 connection blocked: type /connections")
+	other := state
+	other.Approvals = append([]site.Approval{{ID: "n:2", Sandbox: "mine", Title: "example.com:443"}}, state.Approvals...)
+	s.Update(siteMsg{state: other})
+	s.shows("! 1 connection blocked: type /connections") // not those of other projects
 	s.input.Reset()
 	s.Update(siteMsg{state: state})
 	s.shows("Allow a connection to go.dev:443?")
@@ -382,7 +541,7 @@ func TestQuietConnections(t *testing.T) {
 
 func TestListsKeepTheSelection(t *testing.T) {
 	s := newScreen(t, nil)
-	approval := func(id string) site.Approval { return site.Approval{ID: id, Title: id} }
+	approval := func(id string) site.Approval { return site.Approval{ID: id, Title: id, Here: true} }
 	load := func(a ...site.Approval) { s.Update(siteMsg{state: site.State{Approvals: a}}) }
 	load(approval("good"))
 	s.press(0, 0)

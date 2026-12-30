@@ -86,10 +86,15 @@ type model struct {
 	stop    context.CancelCauseFunc
 	events  chan any
 
-	chosen bool   // the user picked the worker
-	folder string // where the worker works
-	frame  int    // counts time for the animation
-	since  int    // the frame in which the mood changed
+	mode   worker.Mode             // of the current or last session, if known
+	cost   worker.Spend            // of the current task
+	spent  map[string]worker.Spend // by all tasks here, for each worker and currency
+	busy   int                     // commands that are still running, besides the task
+	asking bool                    // for the usage
+	chosen bool                    // the user picked the worker
+	folder string                  // where the worker works
+	frame  int                     // counts time for the animation
+	since  int                     // the frame in which the mood changed
 	mood   mood
 	demo   int // the frame in which the demo started, or 0
 
@@ -126,7 +131,7 @@ func Show(o Options) (Outcome, error) {
 const placeholder = "What should we build?"
 
 func newModel(o Options) *model {
-	m := &model{opts: o, seen: map[string]bool{}, request: o.Request, view: viewport.New(), input: textarea.New()}
+	m := &model{opts: o, mode: o.Request.Mode, seen: map[string]bool{}, spent: map[string]worker.Spend{}, request: o.Request, view: viewport.New(), input: textarea.New()}
 	if m.request.Worker != "" {
 		m.chosen = true
 	} else {
@@ -171,7 +176,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.frame++
 		if m.mood == happy && m.frame-m.since > 40 {
-			m.feel(idle)
+			m.calm()
 		} else if m.mood == idle && m.frame-m.since > 600 {
 			m.feel(asleep)
 		}
@@ -182,7 +187,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case siteMsg:
 		m.loaded(msg)
 		return m, nil
+	case usageMsg:
+		m.showUsage(msg)
+		return m, nil
 	case actedMsg:
+		if msg.busy {
+			m.end(msg.err)
+		}
 		if msg.err != nil {
 			m.fail(msg.err)
 		} else {
@@ -303,6 +314,7 @@ func (m *model) start(text string) tea.Cmd {
 	m.running, m.started, m.steps, m.phase, m.detail = true, time.Now(), 0, "Starting", ""
 	m.tools, m.plan, m.text = map[string]*item{}, nil, nil
 	m.outcome.Err = nil
+	m.mode, m.cost = m.request.Mode, worker.Spend{}
 	m.feel(working)
 	m.add(func(width int, _ bool) string {
 		return yellow.Render("› ") + bold.Width(max(1, width-2)).Render(tabs(worker.Clean(text)))
@@ -369,6 +381,12 @@ func (m *model) event(event any) {
 		}
 		m.site.Models[m.request.Worker] = string(e)
 		return
+	case worker.Mode:
+		m.mode = e
+		return
+	case worker.Spend:
+		m.cost = e
+		return
 	case task.Folder:
 		m.folder = string(e)
 		return
@@ -411,13 +429,13 @@ func (m *model) speak(e worker.Text) {
 			return
 		}
 		text := &strings.Builder{}
-		m.text, m.thought = text, e.Thought
 		m.add(func(width int, _ bool) string {
 			if e.Thought {
 				return dim.Italic(true).Width(width).Render(strings.TrimSpace(text.String()))
 			}
 			return markdown(text.String(), width)
 		})
+		m.text, m.thought = text, e.Thought
 	}
 	m.text.WriteString(e.Text)
 	m.items[len(m.items)-1].cached = ""
@@ -434,7 +452,13 @@ func (m *model) finish(d doneMsg) {
 	if d.err != nil {
 		m.feel(upset)
 	}
-	took, steps := time.Since(m.started).Round(time.Second), m.countSteps()
+	took, steps := time.Since(m.started).Round(time.Second).String(), m.countSteps()
+	if s := m.cost.String(); s != "" {
+		steps += ", " + s
+		key := m.request.Worker + " " + m.cost.Currency
+		m.cost.Amount += m.spent[key].Amount
+		m.spent[key] = m.cost
+	}
 	if r := d.result; r != nil && r.Branch != "" {
 		m.request.Previous = r
 		m.outcome.Results = append(m.outcome.Results, *r)
@@ -444,11 +468,11 @@ func (m *model) finish(d doneMsg) {
 				head = yellow.Render("◐ Unfinished work saved")
 			}
 			return fmt.Sprintf("%s %s\n\n%s\n%s\n\n  Branch  %s\n  Review  git diff HEAD...%s", head,
-				dim.Render("in "+took.String()+", "+steps), r.Summary,
+				dim.Render("in "+took+", "+steps), r.Summary,
 				patchView(r.Diff, width, all), cyan.Render(r.Branch), r.Branch)
 		})
 	} else if d.err == nil {
-		m.say(green.Render("✓ Done ") + dim.Render(fmt.Sprintf("in %s. No files changed.", took)))
+		m.say(green.Render("✓ Done ") + dim.Render(fmt.Sprintf("in %s, %s. No files changed.", took, steps)))
 	}
 	if d.err != nil {
 		m.fail(d.err)
@@ -471,6 +495,7 @@ func (m *model) say(s string) {
 func (m *model) add(show func(width int, all bool) string) *item {
 	it := &item{show: show}
 	m.items = append(m.items, it)
+	m.text = nil // what the worker says next comes below
 	return it
 }
 
@@ -532,7 +557,7 @@ func (m *model) bottom() string {
 	}
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).Width(m.width).Render(m.input.View())
 	if len(m.matches()) > 0 {
-		return m.menuView(m.width, max(3, m.height/3)) + "\n" + box
+		return m.menuView(m.width, max(3, m.height*2/5)) + "\n" + box
 	}
 	return box
 }
@@ -575,6 +600,9 @@ func (m *model) top() string {
 	if m.request.NoSandbox {
 		who += " · " + red.Render("directly on this computer")
 	} else {
+		if m.mode != "" {
+			who += " · " + string(m.mode) + " mode"
+		}
 		who += dim.Render(" · in a sandbox")
 	}
 	text := [mascotHeight]string{"", yellow.Bold(true).Render("chispa") + " " + dim.Render(version), who,
@@ -590,7 +618,7 @@ func (m *model) activity() string {
 	alert := ""
 	n := 0
 	for _, a := range m.site.Approvals {
-		if a.Quiet == site.Ask {
+		if a.Here && a.Quiet == site.Ask { // the others are not about this project
 			n++
 		}
 	}

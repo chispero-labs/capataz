@@ -18,8 +18,8 @@ type client struct {
 	tools  map[string]*Tool // by id
 }
 
-// RequestPermission asks the user, or allows the action once if there is a
-// sandbox, which is the boundary then.
+// RequestPermission asks the user, or allows the action once if ask is nil. The
+// sandbox is the boundary then.
 func (c *client) RequestPermission(_ context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	if c.ask != nil {
 		return c.askUser(r), nil
@@ -89,6 +89,12 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 				Done: e.Status == acp.PlanEntryStatusCompleted})
 		}
 		c.emit(p)
+	case u.UsageUpdate != nil:
+		if s, ok := spend(u.UsageUpdate.Cost); ok {
+			c.emit(s)
+		}
+	case u.CurrentModeUpdate != nil && c.ask == nil:
+		c.emit(known(u.CurrentModeUpdate.CurrentModeId))
 	}
 	return nil
 }

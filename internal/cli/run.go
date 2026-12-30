@@ -20,10 +20,11 @@ import (
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/ui"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 const (
-	runUsage       = `usage: chispa run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"`
+	runUsage       = `usage: chispa run [--plain] [--no-sandbox] [--mode auto|ask|skip] [--timeout 30m] <worker> "<task>"`
 	defaultTimeout = 30 * time.Minute
 )
 
@@ -35,12 +36,22 @@ func runTask(args []string, version string, stdout, stderr io.Writer) error {
 	timeout := flags.Duration("timeout", defaultTimeout, "")
 	plain := flags.Bool("plain", false, "")
 	noSandbox := flags.Bool("no-sandbox", false, "")
+	mode := flags.String("mode", "", "")
 	if err := flags.Parse(args); err != nil {
 		return usageError(runUsage)
 	}
-	r := task.Request{Dir: ".", Worker: flags.Arg(0), Task: strings.TrimSpace(flags.Arg(1)), Timeout: *timeout, NoSandbox: *noSandbox}
+	r := task.Request{Dir: ".", Worker: flags.Arg(0), Task: strings.TrimSpace(flags.Arg(1)), Timeout: *timeout, NoSandbox: *noSandbox, Mode: worker.Mode(*mode)}
 	if flags.NArg() != 2 || r.Task == "" || r.Timeout <= 0 {
 		return usageError(runUsage)
+	}
+	full := !*plain && interactive(stdout)
+	switch {
+	case r.Mode != "" && !slices.Contains(worker.Modes, r.Mode):
+		return usageError(fmt.Sprintf("unknown mode %q; choose from auto, ask, skip", r.Mode))
+	case r.NoSandbox && r.Mode != "" && r.Mode != worker.Ask:
+		return usageError("without a sandbox, the mode is always ask")
+	case r.Mode == worker.Ask && !r.NoSandbox && !full:
+		return usageError("nobody can answer in plain text; --mode ask needs the full screen")
 	}
 	names, err := workers(r.NoSandbox)
 	if err != nil {
@@ -49,7 +60,7 @@ func runTask(args []string, version string, stdout, stderr io.Writer) error {
 	if !slices.Contains(names, r.Worker) {
 		return usageError(fmt.Sprintf("unknown worker %q; choose from %s", r.Worker, strings.Join(names, ", ")))
 	}
-	if !*plain && interactive(stdout) {
+	if full {
 		return show(r, names, version, stdout)
 	}
 
@@ -69,7 +80,17 @@ func runTask(args []string, version string, stdout, stderr io.Writer) error {
 		case <-ctx.Done():
 		}
 	}()
-	result, err := task.Run(ctx, r, ui.Plain(stderr))
+	var spent worker.Spend
+	print := ui.Plain(stderr)
+	result, err := task.Run(ctx, r, func(event any) {
+		if s, ok := event.(worker.Spend); ok {
+			spent = s
+		}
+		print(event)
+	})
+	if s := spent.String(); s != "" {
+		fmt.Fprintln(stderr, "chispa: this task used", s)
+	}
 	if result != nil {
 		if result.Branch == "" {
 			fmt.Fprintln(stdout, "No changes.")
