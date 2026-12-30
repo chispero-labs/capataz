@@ -31,6 +31,8 @@ const (
 type Task struct {
 	ID        string     `json:"task_id"`
 	Worker    string     `json:"worker"`
+	Agent     string     `json:"agent" jsonschema:"what runs the worker"`
+	Model     string     `json:"model,omitempty"`
 	Task      string     `json:"task"`
 	Continues string     `json:"continues,omitempty" jsonschema:"the earlier task that this one started from"`
 	State     State      `json:"state" jsonschema:"working, done, failed, cancelled or interrupted"`

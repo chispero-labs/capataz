@@ -96,6 +96,9 @@ func fakeAgent(folder string) {
 		case "session/set_mode":
 			must(os.WriteFile(filepath.Join(os.Getenv("FAKE_CRISOL"), "mode"), in.Bytes(), 0o600))
 			send(`"id":%d,"result":{}`, m.ID)
+		case "session/set_config_option":
+			must(os.WriteFile(filepath.Join(os.Getenv("FAKE_CRISOL"), "model"), in.Bytes(), 0o600))
+			send(`"id":%d,"result":{"configOptions":[{"type":"select","id":"model","name":"Model","currentValue":"a","options":[{"value":"a","name":"Small"}]}]}`, m.ID)
 		case "session/cancel":
 			finish("cancelled")
 		case "session/prompt":
@@ -105,6 +108,7 @@ func fakeAgent(folder string) {
 				must(os.MkdirAll(filepath.Dir(path), 0o755))
 				must(os.WriteFile(path, []byte(text), 0o644))
 			}
+			must(os.WriteFile(filepath.Join(os.Getenv("FAKE_CRISOL"), "prompt"), []byte(m.Params.Prompt[0].Text), 0o600))
 			// A follow-up has the new task on its last line.
 			prompt := strings.Split(m.Params.Prompt[0].Text, "\n")
 			switch prompt[len(prompt)-1] {
@@ -201,6 +205,7 @@ func setup(t *testing.T) (project, fake string) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("FAKE_CRISOL", fake)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "it's state"))
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	// With -race, every process waits a second at exit. Skip that in the fakes.
@@ -341,6 +346,62 @@ func TestRunRemembersTheLogin(t *testing.T) {
 			t.Errorf("after %q, signed in = %v", tt.task, got)
 		}
 		same(t, "model", w.Model(), "Big 5, medium effort")
+	}
+}
+
+// hire writes a worker file.
+func hire(name, text string) {
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "chispa", "workers")
+	must(os.MkdirAll(dir, 0o700))
+	must(os.WriteFile(filepath.Join(dir, name+".md"), []byte(text), 0o600))
+}
+
+func TestRunWithAWorkerFile(t *testing.T) {
+	project, fake := setup(t)
+	hire("tests", "---\ndescription: Writes tests\nworker: claude\nmodel: small\n---\nBe brief.\n")
+	hire("costly", "---\ndescription: Thinks\nworker: claude\nmodel: b\n---\n")
+	hire("typo", "---\ndescription: Thinks\nworker: claude\nmodel: smal\n---\n")
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(fake, name))
+		_ = os.Remove(filepath.Join(fake, name))
+		return string(b)
+	}
+
+	_, stdout, _ := chispa("workers")
+	same(t, "workers", stdout, "costly (claude, b): Thinks\ntests (claude, small): Writes tests\ntypo (claude, smal): Thinks\nclaude\nkiro\n")
+
+	code, stdout, stderr := chispa("run", "tests", "write")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	check(t, "model", read("model"), `"value":"a"`)
+	same(t, "prompt", read("prompt"), "Instructions for all your work here:\n\nBe brief.\n\nYour task:\n\nwrite")
+	same(t, "commit", runGit(project, "log", "-1", "--format=%s", branchIn(t, stdout)), "write")
+	w, err := workspace.Find(project, "claude")
+	must(err)
+	same(t, "remembered model", w.Model(), "Small")
+
+	if code, _, stderr := chispa("run", "costly", "write"); code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	same(t, "a model that is set already", read("model"), "")
+	same(t, "prompt without instructions", read("prompt"), "write")
+
+	code, _, stderr = chispa("run", "typo", "write")
+	if code != 1 || read("prompt") != "" {
+		t.Errorf("a wrong model: exit code %d, and it may have worked", code)
+	}
+	check(t, "stderr", stderr, `it has no model "smal"; it offers a, b`)
+
+	hire("broken", "nothing")
+	code, stdout, stderr = chispa("workers")
+	if code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	check(t, "stdout", stdout, "tests (claude, small)")
+	check(t, "stderr", stderr, "broken.md: the first line must be ---")
+	if code, _, _ := chispa("run", "claude", "nothing"); code != 0 {
+		t.Error("a broken file stops other workers")
 	}
 }
 

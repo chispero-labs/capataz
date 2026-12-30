@@ -21,14 +21,21 @@ var ErrSignIn = errors.New("the worker is not signed in")
 // seconds, so wait a little longer.
 const grace = 15 * time.Second
 
-// Run starts cmd and gives its agent one task in folder. It reports progress to
+// Job is what an agent has to do.
+type Job struct {
+	Folder string // where it works
+	Task   string
+	Model  string // empty leaves it to the agent
+	Mode   Mode   // empty leaves it to the agent
+}
+
+// Run starts cmd and gives its agent one job. It reports progress to
 // emit, one event at a time. When ctx ends, it asks the agent to stop.
 //
-// An empty mode leaves the worker in its own. With the mode Ask, ask answers the
-// agent's requests for permission with the ID of an option, or "" to refuse. In
+// With the mode Ask, ask answers the agent's requests for permission with the ID of an option, or "" to refuse. In
 // all others, Run allows everything, so cmd must run the agent in a sandbox.
-func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, mode Mode, emit func(event any), ask func(Question) string) error {
-	if mode != Ask {
+func Run(ctx context.Context, cmd *exec.Cmd, job Job, emit func(event any), ask func(Question) string) error {
+	if job.Mode != Ask {
 		ask = nil
 	} else if ask == nil {
 		ask = func(Question) string { return "" }
@@ -60,11 +67,11 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, mode Mode, emi
 		close(exited)
 	}()
 
-	conn := acp.NewClientSideConnection(&client{emitter: events, folder: folder, ask: ask, tools: map[string]*Tool{}}, in, stdout)
+	conn := acp.NewClientSideConnection(&client{emitter: events, folder: job.Folder, ask: ask, tools: map[string]*Tool{}}, in, stdout)
 	conn.SetLogger(slog.New(slog.DiscardHandler))
 	session := make(chan acp.SessionId, 1)
 	done := make(chan error, 1)
-	go func() { done <- converse(context.WithoutCancel(ctx), conn, folder, task, mode, events, session) }()
+	go func() { done <- converse(context.WithoutCancel(ctx), conn, job, events, session) }()
 
 	select {
 	case err = <-done:
@@ -106,24 +113,28 @@ func Run(ctx context.Context, cmd *exec.Cmd, folder, task string, mode Mode, emi
 	}
 }
 
-func converse(ctx context.Context, conn *acp.ClientSideConnection, folder, task string, mode Mode, events *emitter, session chan<- acp.SessionId) error {
+func converse(ctx context.Context, conn *acp.ClientSideConnection, job Job, events *emitter, session chan<- acp.SessionId) error {
 	// No capabilities: files and terminals belong in the sandbox.
 	_, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
 		return err
 	}
-	s, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: folder, McpServers: []acp.McpServer{}})
+	s, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: job.Folder, McpServers: []acp.McpServer{}})
 	if err != nil {
 		return err
 	}
-	if m := model(s.ConfigOptions); m != "" {
+	options, err := setModel(ctx, conn, s, job.Model, events)
+	if err != nil {
+		return err
+	}
+	if m := model(options); m != "" {
 		events.emit(m)
 	}
-	if err := setMode(ctx, conn, s, mode, events); err != nil {
+	if err := setMode(ctx, conn, s, job.Mode, events); err != nil {
 		return err
 	}
 	session <- s.SessionId
-	r, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: s.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(task)}})
+	r, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: s.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(job.Task)}})
 	if err != nil {
 		return err
 	}

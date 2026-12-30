@@ -24,8 +24,8 @@ you ── lead agent (your own Claude Code, or another MCP client)
 - **Workers do not touch your working copy.** They work in a separate clone, and
   you or the lead decide what to bring back. A clone, not a Git worktree: a
   worktree points to the main repository, which the sandbox cannot see.
-- **Settings are read only from `~/.config/chispa/config.toml`**, never from the
-  project, because workers can write there. This is crisol's rule too.
+- **Settings are read only from `~/.config/chispa`**, never from the project,
+  because workers can write there. This is crisol's rule too.
 - **Checks run in the worker's sandbox.** Tests written by a worker are
   untrusted code.
 
@@ -59,7 +59,8 @@ copy is unchanged.
   call can take: Claude Code, for example, ends a call to a local server after 30
   minutes without progress.
 - A task can start from the branch of an earlier one.
-- `chispa setup claude` registers the server, after showing the change.
+- `chispa setup claude` and `chispa setup opencode` register the server, after showing
+  the change. With OpenCode, the lead can be a local model.
 - Tasks and their logs are kept in `~/.local/state/chispa`.
 
 Done when: Claude Code hands a task to a different agent and uses the result.
@@ -78,7 +79,9 @@ Needs from crisol: a way to run a command in an existing sandbox.
 ### v0.4.0: one list of agents and models
 
 - `chispa workers` also lists models, including Ollama's through OpenCode.
-- Notes in the configuration tell the lead what each worker is good at.
+- [x] Worker files tell the lead what each worker is good at, and choose its model and
+  instructions. Built early, because the rest of v0.3.0 waits for crisol.
+- The full screen lists them in `/worker`.
 - When a worker reaches its usage limit, the lead is told so it can choose
   another.
 
@@ -122,6 +125,11 @@ notarized, and at least two people other than the author use it.
   does not edit.
 - **A lead cannot weaken the sandbox.** The MCP tools have no option to run without
   one, to choose the mode or to allow a connection. Those stay with the user.
+- **Worker files are Markdown with settings on top**, like the subagent files of Claude
+  Code and OpenCode. There is no shared standard for them that names a provider and a
+  model. Instructions about a project belong in its `AGENTS.md`, not in chispa.
+- **A model that the agent does not offer stops the task**, because another one could
+  cost more.
 - **Unsaved work is rescued** before a folder is refilled: as a branch, or moved
   aside if that fails.
 - **chispa calls sbx directly** to list and stop sandboxes and to answer blocked

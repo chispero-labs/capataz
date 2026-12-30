@@ -140,13 +140,14 @@ current branch do not change. Review the branch before you run its code.
 ## Let an agent lead
 
 Another agent, such as your own Claude Code, can lead: it gives tasks to the workers
-and uses their results. Add chispa to Claude Code once, for all your projects:
+and uses their results. Add chispa to it once, for all your projects:
 
 ```sh
-chispa setup claude
+chispa setup claude     # Claude Code
+chispa setup opencode   # OpenCode 2, also with a local model
 ```
 
-It shows the change and asks first. Then start Claude Code in a project and ask, for
+It shows the change and asks first. Then start the lead in a project and ask, for
 example: "Use chispa to let mistral write tests for the parser, then review them."
 
 Any other agent that supports MCP can lead too: register the command `chispa mcp`,
@@ -164,14 +165,59 @@ started in the project's folder. It offers these tools:
   another limit, up to 4 hours.
 - Workers always run in a sandbox, in the mode from crisol's configuration. The lead
   cannot turn the sandbox off, answer blocked connections or see keys.
-- When you close the lead, chispa stops the worker and saves its work. If chispa is
-  killed first, the worker's next task saves it.
+- When you close Claude Code, chispa stops the worker and saves its work. If chispa is
+  killed first, the worker's next task saves it. OpenCode 2 keeps chispa running in its
+  background service, so there a task goes on after you close the window.
 - Each task's record and log are kept in `~/.local/state/chispa`, in the `tasks` folder
   of the project, until you delete them.
 
 A worker's text goes to the lead, and could contain instructions from a file or web
 page that it read. chispa tells the lead not to follow those, but that is no guarantee.
 Review the branch yourself before you merge it.
+
+### A local model as the lead
+
+The lead can be a model on your own computer, for example with
+[Ollama](https://docs.ollama.com/integrations/opencode):
+
+```sh
+chispa setup opencode
+ollama launch opencode
+```
+
+The lead has to describe each task completely and judge the result, which small
+models do less well. Ollama recommends a context of at least 64,000 tokens. Only the
+lead is local: each worker still sends its task and what it reads to its own provider.
+
+## Describe your workers
+
+A worker file gives a name to an agent with a model and instructions, for one kind of
+task. For example, `~/.config/chispa/workers/tests.md`:
+
+```markdown
+---
+description: Writes and fixes tests. Cheap, use it first.
+worker: mistral
+model: <model>
+---
+Follow the style of the existing tests. Run them before you finish.
+```
+
+- `description` tells the lead when to choose this worker.
+- `worker` is an agent from `chispa workers`.
+- `model` is optional: the agent's own name for it, such as `provider/model` in
+  OpenCode. If the agent has no such model, the task stops before it starts and lists
+  the ones there are. If the agent does not let chispa choose, chispa says so and the
+  agent uses its own.
+- `name` is optional; without it, the file's name counts.
+- Each setting is on one line. What follows them goes before every task.
+
+The lead sees these workers first. You can use them too: `chispa run tests "..."`. The
+full screen does not list them in `/worker` yet.
+
+chispa reads these files only from your own settings, never from a project, because a
+worker could change them there. For instructions about a project, use `AGENTS.md` or
+what your agents read.
 
 ## Without a sandbox
 
@@ -197,7 +243,8 @@ The agent must be installed on your computer. Claude also needs its adapter:
 - One lead agent delegates tasks to workers, starting with one worker at a time.
 - Workers are existing agents, such as Claude Code, Mistral Vibe, OpenCode and
   Lumo Code, each with its own login.
-- Local models, such as those served by Ollama, run through OpenCode.
+- Local models, such as those served by Ollama, run through OpenCode: as the lead now,
+  and later as workers.
 - One list of every agent and model you can use.
 - Workers can run in [crisol](https://github.com/chispero-labs/crisol) sandboxes.
 

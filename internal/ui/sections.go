@@ -467,12 +467,13 @@ func (m *model) workers() (ready, others []string) {
 func (m *model) preferSignedIn() {
 	ready, _ := m.workers()
 	if !m.chosen && !m.running && len(ready) > 0 && !slices.Contains(ready, m.request.Worker) {
-		m.request.Worker = ready[0]
+		m.use(ready[0])
 	}
 }
 
 func (m *model) choose(name string) {
-	m.request.Worker, m.chosen, m.mode = name, true, m.request.Mode
+	m.use(name)
+	m.chosen, m.mode = true, m.request.Mode
 	m.say(green.Render("✓ ") + name + " does the next task.")
 }
 
@@ -539,7 +540,8 @@ func (m *model) signIn(parent *dialog) *dialog {
 		d.choices = append(d.choices, choice{w, w, "", func() tea.Cmd {
 			m.closeDialog(d)
 			m.closeDialog(parent)
-			m.request.Worker, m.chosen = w, true
+			m.use(w)
+			m.chosen = true
 			return m.login(w, "")
 		}})
 	}
@@ -668,4 +670,12 @@ func short(folder string) string {
 		}
 	}
 	return folder
+}
+
+// use chooses who does the next task. The model and the instructions from a
+// worker file belong to the worker that the user started with.
+func (m *model) use(name string) {
+	if name != m.request.Worker {
+		m.request.Worker, m.request.Model, m.request.Instructions = name, "", ""
+	}
 }

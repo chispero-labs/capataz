@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/roster"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/ui"
@@ -57,9 +58,11 @@ func runTask(args []string, version string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(names, r.Worker) {
-		return usageError(fmt.Sprintf("unknown worker %q; choose from %s", r.Worker, strings.Join(names, ", ")))
+	who, err := roster.Find(names, r.Worker)
+	if err != nil {
+		return usageError(err.Error())
 	}
+	r.Worker, r.Model, r.Instructions = who.Agent, who.Model, who.Instructions
 	if full {
 		return show(r, names, version, stdout)
 	}
