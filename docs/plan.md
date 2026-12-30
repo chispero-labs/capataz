@@ -183,7 +183,7 @@ tag: Homebrew verifies checksums.
 - [x] Add the `HOMEBREW_TAP_TOKEN` secret to this repository: a fine-grained
       token with *Contents: write* on `homebrew-tap` only.
 - [x] Protect `main` (require CI) and `v*` tags on GitHub.
-- [ ] Tag `v0.1.0-rc.1`. It tests everything except the push to the tap.
+- [x] Tag `v0.1.0-rc.1`. It tests everything except the push to the tap.
 - [ ] Add chispa to the table in the tap's README.
 - [x] Add install instructions to the README.
 - [ ] With v0.1.0, remove "no release yet" and the Go instructions from the README.
