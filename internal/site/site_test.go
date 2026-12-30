@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/chispero-labs/chispa/internal/crisol"
 	"github.com/chispero-labs/chispa/internal/workspace"
 )
 
@@ -32,6 +33,7 @@ func lookups() string {
 		{"network:3", "crisol-lumo-app-2", "x" + harmless},
 		{"network:4", "mine", harmless},
 		{"network:5", "crisol-lumo-app-2", telemetry[0]},
+		{"network:6", "crisol-kiro-app-4", "k.example:443"},
 	} {
 		fmt.Fprintf(&out, "%-*s%-*s%-*s%-*s%s\n", sandbox, r[0], title-sandbox, r[1], at+30-title, r[2],
 			options-at, "Protocol: TCP", "allow (Allow)")
@@ -46,6 +48,10 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	root, err := filepath.EvalSymlinks(repo) // as Git names it
+	if err != nil {
+		t.Fatal(err)
+	}
 	folder := map[string]string{}
 	for _, name := range []string{"kiro", "lumo", "mistral"} {
 		w, err := workspace.Find(repo, name)
@@ -67,17 +73,18 @@ ls) echo '[{"name":"crisol-kiro-x-app-1","agent":"kiro","status":"stopped","work
   {"name":"crisol-lumo-app-2","agent":"shell","status":"running","workspaces":["/a b","/c"]},
   {"name":"crisol-lumo-app-3","agent":"shell","status":"stopped","workspaces":["` + folder["lumo"] + `"]},
   {"name":"crisol-kiro-app-4","agent":"kiro","status":"stopped","workspaces":["` + folder["kiro"] + `"]},
-  {"name":"mine","agent":"shell","status":"running"}]' ;;
+  {"name":"mine","agent":"shell","status":"running","workspaces":["` + root + `"]}]' ;;
 secret) echo '{"secrets":[{"scope":"global","name":"anthropic"},{"scope":"elsewhere","name":"copilot"}]}' ;;
 policy) if [ "$4" = respond ]; then echo "$5 $7" >> "` + dir + `/answers"; else cat "` + dir + `/table"; fi ;;
 esac
 `
-	for name, text := range map[string]string{"sbx": script, "table": lookups()} {
+	crisolScript := "#!/bin/sh\n[ \"$1 $2\" = 'key ls' ] && printf 'groq       default\\nlumo       personal, work\\n'\n"
+	for name, text := range map[string]string{"sbx": script, "crisol": crisolScript, "table": lookups()} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s := Site{Workers: []string{"claude", "copilot", "kiro", "kiro-x", "lumo", "mistral"}, Dir: repo}
+	s := Site{Workers: []string{"claude", "copilot", "kiro", "kiro-x", "lumo", "mistral", "opencode"}, Dir: repo}
 	for _, c := range []struct {
 		title string
 		yes   bool
@@ -93,20 +100,23 @@ esac
 	want := State{
 		Sandboxes: []Sandbox{
 			{"crisol-lumo-app-2", "lumo", "running", "/a b", true},
-			{"mine", "shell", "running", "", false},
+			{"mine", "shell", "running", root, false},
 			{"crisol-kiro-x-app-1", "kiro-x", "stopped", "/x", true},
 			{"crisol-lumo-app-3", "lumo", "stopped", folder["lumo"], true},
 			{"crisol-kiro-app-4", "kiro", "stopped", folder["kiro"], true},
 		},
-		Approvals: []Approval{{"network:cWtN-4xUrNjxh4ouezcstgjrky6Rg57QfeRe3WEkyyY", "my-sandbox", "api.example.com:443",
-			`Protocol: TCP Resource type: domain approval required by policy "default network"`,
-			[]Option{{"allow", "Allow"}, {"dismiss", "Dismiss"}}, Silenced},
-			{"network:3", "crisol-lumo-app-2", "x" + harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask},
-			{"network:4", "mine", harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask},
-			{"network:5", "crisol-lumo-app-2", telemetry[0], "Protocol: TCP", []Option{{"allow", "Allow"}}, Telemetry}},
-		// claude's login is on the host, and kiro's in its sandbox. mistral's
-		// sandbox is gone, and copilot's login belongs to another sandbox.
-		SignedIn: []string{"claude", "kiro"},
+		Approvals: []Approval{{"network:4", "mine", harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask, true},
+			{"network:6", "crisol-kiro-app-4", "k.example:443", "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask, true},
+			{"network:cWtN-4xUrNjxh4ouezcstgjrky6Rg57QfeRe3WEkyyY", "my-sandbox", "api.example.com:443",
+				`Protocol: TCP Resource type: domain approval required by policy "default network"`,
+				[]Option{{"allow", "Allow"}, {"dismiss", "Dismiss"}}, Silenced, false},
+			{"network:3", "crisol-lumo-app-2", "x" + harmless, "Protocol: TCP", []Option{{"allow", "Allow"}}, Ask, false},
+			{"network:5", "crisol-lumo-app-2", telemetry[0], "Protocol: TCP", []Option{{"allow", "Allow"}}, Telemetry, false}},
+		// claude's login is on the host, kiro's in its sandbox, and lumo and
+		// opencode have API keys. mistral's sandbox is gone, and copilot's login
+		// belongs to another sandbox.
+		SignedIn: []string{"claude", "kiro", "lumo", "opencode"},
+		Keys:     []crisol.Key{{Provider: "groq", Name: "default"}, {Provider: "lumo", Name: "personal"}, {Provider: "lumo", Name: "work"}},
 		Models:   map[string]string{"kiro": "Big 5"},
 	}
 	if !reflect.DeepEqual(got, want) {

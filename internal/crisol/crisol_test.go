@@ -1,14 +1,17 @@
 package crisol
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestCheckVersion(t *testing.T) {
 	for v, ok := range map[string]bool{
 		"0.1.0":      false,
 		"0.0.9":      false,
-		"0.1.1":      true,
-		"0.1.2":      true,
-		"0.1.10":     true,
+		"0.1.10":     false,
+		"0.2.0":      true,
+		"0.2.10":     true,
 		"0.2.0-rc.1": true,
 		"1.0.0":      true,
 		"dev":        true,
@@ -16,6 +19,16 @@ func TestCheckVersion(t *testing.T) {
 		if err := CheckVersion(v); (err == nil) != ok {
 			t.Errorf("CheckVersion(%q) = %v, want ok %v", v, err, ok)
 		}
+	}
+}
+
+func TestParseKeys(t *testing.T) {
+	got := parseKeys("kiro       default\nmistral    personal, work\n")
+	if want := []Key{{"kiro", "default"}, {"mistral", "personal"}, {"mistral", "work"}}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := parseKeys("No API keys. Add one with: crisol key add <provider> [name]\n"); got != nil {
+		t.Errorf("got %v without keys", got)
 	}
 }
 

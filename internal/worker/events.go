@@ -31,6 +31,8 @@ type (
 	Plan []Step
 	// Model is what the worker thinks with, such as "Opus 5.6, medium effort".
 	Model string
+	// Notice is something that the user should know.
+	Notice string
 	// Log is a line of technical detail from crisol or the agent.
 	Log string
 )
@@ -71,7 +73,7 @@ func model(options []acp.SessionConfigOption) Model {
 			}
 			for _, v := range values {
 				if v.Value == o.Select.CurrentValue {
-					return strings.Join(strings.Fields(Clean(v.Name)), " ")
+					return oneLine(v.Name)
 				}
 			}
 		}
@@ -148,6 +150,8 @@ func unfence(s string) string {
 func tidy(s, folder string) string {
 	return strings.ReplaceAll(Clean(s), folder+"/", "")
 }
+
+func oneLine(s string) string { return strings.Join(strings.Fields(Clean(s)), " ") }
 
 // Clean removes control characters other than newlines and tabs.
 func Clean(s string) string {

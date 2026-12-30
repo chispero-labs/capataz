@@ -13,7 +13,7 @@ work.
 
 ## Install
 
-Needs Git and [crisol](https://github.com/chispero-labs/crisol) 0.1.1 or later.
+Needs Git and [crisol](https://github.com/chispero-labs/crisol) 0.2.0 or later.
 
 Until the first release, build it with Go 1.27 or later:
 
@@ -53,9 +53,12 @@ Type `/` for a menu of commands. It also finds other words, such as `/exit` or
 
 | Command | |
 |---|---|
-| `/connections` | allow or refuse connections that a sandbox was denied |
+| `/connections` | allow or refuse connections that a sandbox was denied, in this project or in all |
 | `/sandboxes` | all sbx sandboxes, also those you made with crisol or sbx: stop, delete, sign in |
 | `/worker` | choose who does the next task, from the workers that are signed in, or sign in to another |
+| `/mode` | choose when workers ask for permission: `auto`, `ask` or `skip` |
+| `/keys` | list, add or delete the API keys that crisol keeps, several for each provider |
+| `/usage` | what your Claude plan, your API keys and the tasks since you opened chispa have used |
 | `/details` | show all output and changes, or only the first lines |
 | `/demo` | show every mood of the mascot, one by one |
 | `/login` | sign the worker in |
@@ -67,20 +70,53 @@ again. One lookup is allowed without asking, in crisol's sandboxes only:
 `_http._tcp.gateway.docker.internal:443`, which `apt` makes about the sandbox's
 own proxy.
 
+The alert above the input counts only this project's sandboxes. `/connections` opens
+with those too, and can show the ones from all your sandboxes.
+
 Choose "Do not ask again" to keep an address blocked without more questions in
 this project. Claude Code's optional telemetry, sent to Datadog, is treated like
 that by default. All of them stay in `/connections`, where you can change your
 mind.
 
-chispa knows Claude's and Copilot's logins from sbx. Other workers keep theirs
-inside each sandbox, so chispa lists them after a login or a task has worked
-there.
+chispa knows Claude's and Copilot's logins from sbx, and Kiro, Lumo, Mistral and
+OpenCode can use an API key from `/keys` in all projects. Logins that are kept
+inside a sandbox are listed after a login or a task has worked there.
+
+### Permission
+
+In a sandbox, chispa allows whatever a worker asks for, because the sandbox is the
+limit. Claude also checks its own actions there, in its auto mode, unless crisol's
+configuration has another `mode`. `/mode`, or `chispa run --mode`, chooses for the
+next tasks:
+
+- `auto`: the worker checks its actions itself.
+- `ask`: you answer each question, on the full screen only.
+- `skip`: no questions.
+
+Only Claude has all three. With `ask`, the other workers decide themselves what to
+ask. chispa says so when a worker does not offer the mode that you chose.
+
+### API keys, usage and spending
+
+`/keys add mistral work` stores a second key for Mistral, named `work`. chispa never
+sees the key: sbx asks for it, and workers get a placeholder. When a provider has
+several keys, choose one for each worker in
+[crisol's configuration](https://github.com/chispero-labs/crisol#several-api-keys).
+
+When a task ends, chispa shows its cost if the worker reports one. That is the
+worker's own estimate at public API prices. If a plan covers the worker, it is not
+what you pay.
+
+`/usage` and `chispa usage` show the quotas of your Claude plan, and those of your
+Kiro, Mistral and OpenRouter keys. The first time is slow, because crisol prepares
+small sandboxes to ask from. `chispa usage mistral` asks only one provider.
 
 To start with a task, or to use chispa in a script:
 
 ```sh
 chispa run claude "Add a --json option to the list command"
 chispa run --plain claude "Add a --json option to the list command"
+chispa run --mode ask claude "Add a --json option to the list command"
 ```
 
 The worker gets a clone of your last commit in a crisol sandbox, where it can do

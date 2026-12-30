@@ -20,6 +20,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"version"}, 0, "chispa 1.2.3", ""},
 		{"unknown", []string{"nope"}, 2, "", `unknown command "nope"`},
 		{"extra argument", []string{"workers", "now"}, 2, "", `unexpected argument "now"`},
+		{"extra argument for usage", []string{"usage", "claude", "now"}, 2, "", "usage: chispa usage"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -44,12 +45,14 @@ func TestWorkersAndDoctor(t *testing.T) {
 		{"workers", "workers", git, `[ "$1" = agents ] && printf 'claude\nkiro\n'`, 0, "claude\nkiro\n", ""},
 		{"workers without crisol", "workers", git, "", 1, "", "crisol is not installed"},
 		{"workers with a broken config", "workers", git, "echo 'crisol: bad config' >&2; exit 1", 1, "", "crisol agents: bad config"},
-		{"doctor", "doctor", git, `[ "$1" != version ] || echo crisol 0.1.2`, 0, "ok     crisol 0.1.2\nok     crisol doctor\n", ""},
-		{"doctor without git", "doctor", "", "echo crisol 0.1.2", 1, "FAILED git: git is not installed", "some checks failed"},
+		{"usage", "usage", git, `[ "$1$2" = usage ] && echo 'claude   week   8% used'`, 0, "8% used", "the first time is slow"},
+		{"usage of nothing", "usage", git, "echo 'crisol: there is no x key' >&2; exit 1", 1, "", "crisol usage: there is no x key"},
+		{"doctor", "doctor", git, `[ "$1" != version ] || echo crisol 0.2.0`, 0, "ok     crisol 0.2.0\nok     crisol doctor\n", ""},
+		{"doctor without git", "doctor", "", "echo crisol 0.2.0", 1, "FAILED git: git is not installed", "some checks failed"},
 		{"doctor without crisol", "doctor", git, "", 1, "FAILED crisol: crisol is not installed", "some checks failed"},
 		{"doctor with an old crisol", "doctor", git, "echo crisol 0.1.0", 1, "FAILED crisol 0.1.0: chispa needs", "some checks failed"},
 		{"doctor when crisol is not ready", "doctor", git,
-			`[ "$1" = version ] && echo crisol 0.1.2 && exit; echo "FAILED sbx"; echo "try: sbx login"; exit 1`,
+			`[ "$1" = version ] && echo crisol 0.2.0 && exit; echo "FAILED sbx"; echo "try: sbx login"; exit 1`,
 			1, "       FAILED sbx\n       try: sbx login\n", "some checks failed"},
 	}
 	for _, tt := range tests {

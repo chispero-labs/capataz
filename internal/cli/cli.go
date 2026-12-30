@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/worker"
 )
 
 const usage = `chispa directs a crew of coding agents.
@@ -14,8 +15,10 @@ const usage = `chispa directs a crew of coding agents.
 Usage:
   chispa [--no-sandbox]
                     open the full screen in this project
-  chispa run [--plain] [--no-sandbox] [--timeout 30m] <worker> "<task>"
+  chispa run [--plain] [--no-sandbox] [--mode auto|ask|skip] [--timeout 30m] <worker> "<task>"
                     give a worker a task; the result is a new branch
+  chispa usage [claude|provider]
+                    show what your Claude plan and API keys have used
   chispa workers   list the agents that can work for you
   chispa doctor    check that everything is ready
   chispa version   print the version
@@ -56,6 +59,11 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 		}
 	case "run":
 		return report(runTask(args[1:], version, stdout, stderr), stderr)
+	case "usage":
+		if len(args) > 2 {
+			return report(usageError("usage: chispa usage [claude|provider]"), stderr)
+		}
+		return report(showUsage(args[1:], stdout, stderr), stderr)
 	case "workers":
 		run = listWorkers
 	case "doctor":
@@ -80,6 +88,15 @@ func report(err error, stderr io.Writer) int {
 		return 2
 	}
 	return 1
+}
+
+func showUsage(what []string, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stderr, "chispa: asking the providers; the first time is slow")
+	out, err := crisol.Usage(what...)
+	if out != "" {
+		fmt.Fprintln(stdout, worker.Clean(out))
+	}
+	return err
 }
 
 func listWorkers(out io.Writer) error {

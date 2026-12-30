@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/chispero-labs/chispa/internal/crisol"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/worker"
@@ -22,6 +23,9 @@ type Controller interface {
 	Answer(id, option string) error
 	Silence(connection string, yes bool) error
 	Login(agent, folder string) (cmd *exec.Cmd, done func() error, err error)
+	AddKey(crisol.Key) *exec.Cmd
+	RemoveKey(crisol.Key) error
+	Usage() (string, error)
 }
 
 type (
@@ -33,6 +37,7 @@ type (
 	actedMsg struct {
 		done string
 		err  error
+		busy bool // it came from act
 	}
 )
 
@@ -49,6 +54,9 @@ func commands() []command {
 		{"/connections", "network blocked allow approve approvals firewall internet telemetry", "allow or refuse blocked connections", true, func(m *model, _ string) tea.Cmd { return m.connections() }},
 		{"/sandboxes", "site boxes containers crisol sbx delete remove rm ls", "stop, delete or sign in to sandboxes", true, func(m *model, _ string) tea.Cmd { return m.sandboxes() }},
 		{"/worker", "agent agents workers model who switch change use", "choose who does the next task", false, (*model).chooseWorker},
+		{"/mode", "permission permissions auto ask skip", "choose when workers ask for permission", false, (*model).chooseMode},
+		{"/keys", "api key provider providers", "add or delete API keys, several for each provider", false, (*model).keys},
+		{"/usage", "quota spend spent cost limits plan credits", "show what your plan, API keys and tasks have used", true, func(m *model, _ string) tea.Cmd { return m.usage() }},
 		{"/new", "clear reset restart fresh", "start the next task from your last commit", false, func(m *model, _ string) tea.Cmd {
 			m.request.Previous = nil
 			m.say(dim.Render("The next task starts from your last commit."))
@@ -253,11 +261,21 @@ func (m *model) loaded(msg siteMsg) {
 	}
 }
 
-// connections is the list of blocked connections.
+// connections is the list of blocked connections, of this project or of all
+// sandboxes.
 func (m *model) connections() tea.Cmd {
-	m.open(&dialog{title: "Blocked connections", live: func() (string, []choice) {
+	all := false
+	d := &dialog{title: "Blocked connections in this project"}
+	d.live = func() (string, []choice) {
 		var out []choice
+		others := 0
 		for _, a := range m.site.Approvals {
+			if !a.Here {
+				others++
+				if !all {
+					continue
+				}
+			}
 			hint := "asked by " + a.Sandbox
 			switch a.Quiet {
 			case site.Telemetry:
@@ -270,8 +288,25 @@ func (m *model) connections() tea.Cmd {
 				return nil
 			}})
 		}
-		return m.listText(len(out), "Nothing is blocked. When a sandbox tries to reach a new address, it waits here for you."), out
-	}})
+		text := m.listText(len(out), "Nothing is blocked. When a sandbox tries to reach a new address, it waits here for you.")
+		if others > 0 {
+			label, hint := "Show all sandboxes…", plural(others, "more connection")
+			if all {
+				label, hint = "Show only this project", ""
+			}
+			out = append(out, choice{"scope", label, hint, func() tea.Cmd {
+				all = !all
+				d.title = "Blocked connections in this project"
+				if all {
+					d.title = "Blocked connections in all sandboxes"
+				}
+				m.reload()
+				return nil
+			}})
+		}
+		return text, out
+	}
+	m.open(d)
 	return m.load()
 }
 
@@ -385,7 +420,8 @@ func (m *model) sandbox(b site.Sandbox) *dialog {
 }
 
 func (m *model) act(done string, f func() error) tea.Cmd {
-	return func() tea.Msg { return actedMsg{done, f()} }
+	m.begin()
+	return func() tea.Msg { return actedMsg{done, f(), true} }
 }
 
 // login signs an agent in. An empty folder means its folder for this project.
@@ -399,7 +435,7 @@ func (m *model) login(agent, folder string) tea.Cmd {
 		if err == nil {
 			err = done()
 		}
-		return actedMsg{"Login finished: " + agent, err}
+		return actedMsg{done: "Login finished: " + agent, err: err}
 	})
 }
 
@@ -436,7 +472,7 @@ func (m *model) preferSignedIn() {
 }
 
 func (m *model) choose(name string) {
-	m.request.Worker, m.chosen = name, true
+	m.request.Worker, m.chosen, m.mode = name, true, m.request.Mode
 	m.say(green.Render("✓ ") + name + " does the next task.")
 }
 
@@ -497,7 +533,7 @@ func (m *model) chooseWorker(name string) tea.Cmd {
 // signIn lists the workers without a known login, on top of the list parent.
 func (m *model) signIn(parent *dialog) *dialog {
 	d := &dialog{title: "Sign in to which worker?",
-		text: "Claude's login works in all projects. The others need one for each project."}
+		text: "Claude's login works in all projects. The others ask whether it is for all projects or only this one. OpenCode can also use the API keys in /keys."}
 	_, others := m.workers()
 	for _, w := range others {
 		d.choices = append(d.choices, choice{w, w, "", func() tea.Cmd {
@@ -547,10 +583,14 @@ func (m *model) warn() {
 func (m *model) ask(q questionMsg) {
 	m.text = nil
 	m.feel(asking)
+	head, title := yellow.Render("? The worker wants to do this in its sandbox:"), "Allow this in the sandbox?"
+	if m.request.NoSandbox {
+		head, title = red.Render("⚠ Without a sandbox, the worker wants to do this:"), "Allow this on your computer?"
+	}
 	m.add(func(width int, _ bool) string {
-		return red.Render("⚠ Without a sandbox, the worker wants to do this:") + "\n" + questionView(q.Question, width)
+		return head + "\n" + questionView(q.Question, width)
 	})
-	d := &dialog{title: "Allow this on your computer?", danger: true, text: "The whole action is above; page up and page down scroll."}
+	d := &dialog{title: title, danger: m.request.NoSandbox, text: "The whole action is above; page up and page down scroll."}
 	answer := func(id, label string) tea.Cmd {
 		q.answer <- id
 		m.closeDialog(d)
@@ -569,9 +609,28 @@ func (m *model) ask(q questionMsg) {
 	m.view.GotoBottom()
 }
 
-// calm ends the asking mood.
+// begin shows that chispa works on a command, until end.
+func (m *model) begin() {
+	m.busy++
+	if !m.running {
+		m.feel(working)
+	}
+}
+
+func (m *model) end(err error) {
+	m.busy--
+	switch {
+	case m.running || m.busy > 0:
+	case err != nil:
+		m.feel(upset)
+	default:
+		m.feel(happy)
+	}
+}
+
+// calm ends the asking and happy moods.
 func (m *model) calm() {
-	if m.running {
+	if m.running || m.busy > 0 {
 		m.feel(working)
 	} else {
 		m.feel(idle)

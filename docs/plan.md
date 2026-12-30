@@ -42,6 +42,9 @@ chispa uses `github.com/coder/acp-go-sdk`, and Bubble Tea for the screen. To eva
 - `chispa` opens a full screen that shows the worker's text, commands, output
   and edits as they happen. Later tasks continue from the last result. It also
   lists sandboxes and blocked connections.
+- `/mode` and `--mode` choose when workers ask for permission.
+- `/keys` manages several API keys for each provider. `/usage` and `chispa usage`
+  show what plans and keys have used, and each task ends with its estimated cost.
 - `chispa doctor` checks Git, crisol and its version.
 - Ctrl-C and a time limit stop the worker cleanly.
 
@@ -75,7 +78,8 @@ Needs from crisol: a way to run a command in an existing sandbox.
 - When a worker reaches its usage limit, the lead is told so it can choose
   another.
 
-Needs from crisol: sandbox access to Ollama on the host.
+Needs from crisol: sandbox access to Ollama on the host, and a way to choose an API
+key for one session.
 
 ### v0.5.0: several workers at once
 
@@ -105,8 +109,13 @@ notarized, and at least two people other than the author use it.
   nothing left running inside can change it meanwhile.
 - **Git never reads the worker's repository on your computer**, because its
   settings can run commands. chispa compares the files with its own repository.
-- **Permission requests are allowed in a sandbox.** Without one, the user answers
-  each of them, and plain text mode refuses them.
+- **Permission requests are allowed in a sandbox,** unless you choose the `ask`
+  mode. Without a sandbox, the user answers each of them, and plain text mode
+  refuses them.
+- **Costs are called estimates.** Agents calculate them from API prices, even when a
+  plan covers the use. chispa adds them up only until it closes.
+- **crisol keeps the choice between API keys**, in its configuration, which chispa
+  does not edit.
 - **Unsaved work is rescued** before a folder is refilled: as a branch, or moved
   aside if that fails.
 - **chispa calls sbx directly** to list and stop sandboxes and to answer blocked

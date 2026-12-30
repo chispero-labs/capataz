@@ -115,6 +115,8 @@ func fakeAgent(folder string) {
 				update(`{"sessionUpdate":"tool_call_update","toolCallId":"b","title":"ls","rawInput":{"command":"ls"}}`)
 				update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"b\",\"status\":\"completed\"," +
 					"\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"```console\\na.txt\\n```\"}}]}")
+				update(`{"sessionUpdate":"usage_update","used":10,"size":100,"cost":{"amount":0.424,"currency":"USD"}}`)
+				update(`{"sessionUpdate":"usage_update","used":20,"size":100}`)
 				update(fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"t","title":"Edit %s/new.txt","status":"completed",`+
 					`"content":[{"type":"diff","path":"%[1]s/new.txt","oldText":null,"newText":"new\n"}]}`, folder))
 				send(`"id":99,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[` +
@@ -307,6 +309,9 @@ func TestRunFailures(t *testing.T) {
 		{"blank task", []string{"claude", " "}, 2, "usage: chispa run"},
 		{"bad timeout", []string{"--timeout", "0s", "claude", "x"}, 2, "usage: chispa run"},
 		{"unknown worker", []string{"nope", "x"}, 2, `unknown worker "nope"; choose from claude, kiro`},
+		{"unknown mode", []string{"--mode", "yolo", "claude", "x"}, 2, `unknown mode "yolo"; choose from auto, ask, skip`},
+		{"nobody to ask", []string{"--mode", "ask", "claude", "x"}, 2, "--mode ask needs the full screen"},
+		{"mode without a sandbox", []string{"--no-sandbox", "--mode", "skip", "claude", "x"}, 2, "the mode is always ask"},
 		{"refusal", []string{"claude", "refuse"}, 1, "it stopped early (refusal)"},
 		{"sign in", []string{"claude", "sign in"}, 1, `the worker is not signed in; run: crisol login claude '`},
 		{"crash", []string{"claude", "crash"}, 1, "chispa: the worker stopped: exit status 3\n\nLast messages (all in "},
@@ -336,6 +341,50 @@ func TestRunRemembersTheLogin(t *testing.T) {
 			t.Errorf("after %q, signed in = %v", tt.task, got)
 		}
 		same(t, "model", w.Model(), "Big 5, medium effort")
+	}
+}
+
+func TestRunModeAndSpend(t *testing.T) {
+	project, fake := setup(t)
+	sent := func() string {
+		b, _ := os.ReadFile(filepath.Join(fake, "mode"))
+		_ = os.Remove(filepath.Join(fake, "mode"))
+		return regexp.MustCompile(`"modeId":"\w*"`).FindString(string(b))
+	}
+	code, _, stderr := chispa("run", "claude", "write")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	check(t, "stderr", stderr, "chispa: this task used about $0.42 at API prices\n")
+	same(t, "mode by default", sent(), "")
+	_, _, stderr = chispa("run", "--mode", "auto", "claude", "write") // not offered
+	check(t, "stderr", stderr, "does not offer the auto mode")
+	same(t, "mode that is not offered", sent(), "")
+	_, _, stderr = chispa("run", "--mode", "skip", "claude", "nothing")
+	if strings.Contains(stderr, "used") {
+		t.Errorf("a cost that nobody reported: %s", stderr)
+	}
+	same(t, "mode that is set already", sent(), "")
+
+	for answer, want := range map[string]string{"yes": "new", "": ""} {
+		var modes []worker.Mode
+		r := task.Request{Dir: ".", Worker: "claude", Task: "write", Timeout: time.Minute, Mode: worker.Ask,
+			Ask: func(context.Context, worker.Question) string { return answer }}
+		result, err := task.Run(t.Context(), r, func(e any) {
+			if m, ok := e.(worker.Mode); ok {
+				modes = append(modes, m)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		same(t, "ask", sent(), `"modeId":"default"`)
+		same(t, "modes", fmt.Sprint(modes), "[ask]")
+		if got := result.Branch != ""; got != (want != "") {
+			t.Errorf("answer %q: changes = %v", answer, got)
+		} else if got {
+			same(t, "file", runGit(project, "show", result.Branch+":new.txt"), want)
+		}
 	}
 }
 
