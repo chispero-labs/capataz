@@ -104,6 +104,17 @@ func project(dir string) (repo, root string, err error) {
 	return repo, filepath.Join(state, "projects", hex.EncodeToString(sum[:4])), nil
 }
 
+// Tasks returns the folder where a lead's tasks are kept for the project that
+// contains dir. No worker can see it.
+func Tasks(dir string) (string, error) {
+	_, root, err := project(dir)
+	if err != nil {
+		return "", err
+	}
+	root = filepath.Join(root, "tasks")
+	return root, os.MkdirAll(root, 0o700)
+}
+
 // Close lets another task use the folder.
 func (w *Workspace) Close() error { return w.lock.Close() }
 
