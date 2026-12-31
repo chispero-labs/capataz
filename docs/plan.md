@@ -81,7 +81,7 @@ Needs from crisol: a way to run a command in an existing sandbox.
 - `chispa workers` also lists models, including Ollama's through OpenCode.
 - [x] Worker files tell the lead what each worker is good at, and choose its model and
   instructions. Built early, because the rest of v0.3.0 waits for crisol.
-- The full screen lists them in `/worker`.
+- [x] The full screen lists them in `/worker`.
 - When a worker reaches its usage limit, the lead is told so it can choose
   another.
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ type screen struct {
 }
 
 func newScreen(t *testing.T, run func(context.Context, task.Request, func(any)) (*task.Result, error)) *screen {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // not the worker files of who runs the tests
 	s := &screen{t, newModel(Options{Version: "1.2.3", Dir: "/code/app", Project: "app", Workers: []string{"claude", "kiro"}, Run: run, Site: &fakeSite{},
 		Installed: func() []string { return []string{"kiro", "opencode"} }})}
 	s.Init()
@@ -429,6 +432,73 @@ func TestWorkers(t *testing.T) {
 	s.request.NoSandbox = true
 	s.submit("/worker")
 	s.shows("NO SANDBOX", "1. kiro", "installed", "2. opencode")
+}
+
+func TestWorkerFiles(t *testing.T) {
+	var got task.Request
+	s := newScreen(t, func(_ context.Context, r task.Request, emit func(any)) (*task.Result, error) {
+		got = r
+		if r.Task != "silent" {
+			emit(worker.Model("small-2"))
+		}
+		emit(worker.Text{Text: "Hello"})
+		return nil, nil
+	})
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "chispa", "workers")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"docs.md":  "---\ndescription: Writes docs\nworker: claude\n---\n",
+		"tests.md": "---\ndescription: Writes tests\nworker: kiro\nmodel: small\n---\nRun them.\n",
+		"wrong.md": "no settings",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := s.opts.Site.(*fakeSite)
+	fake.signedIn = []string{"kiro"}
+	state, _ := fake.Load()
+	s.Update(siteMsg{state: state})
+	s.submit("/worker")
+	s.shows("1. docs", "claude, not signed in, Writes docs", "2. tests", "kiro · small, Writes tests",
+		"❯ 3. kiro", "signed in, chosen now", "4. Sign in to another…")
+	if text := s.dialog().text; !strings.Contains(text, "wrong.md: the first line must be ---") {
+		t.Errorf("text = %q", text)
+	}
+	s.do('2')
+	s.shows("✓ tests (kiro) does the next task.", "● tests (kiro)", "tests (kiro) · small ·")
+	s.submit("go")
+	s.finishTask()
+	if got.Worker != "kiro" || got.Model != "small" || got.Instructions != "Run them." {
+		t.Errorf("request = %+v", got)
+	}
+	s.shows("tests (kiro) · small-2 ·") // what the agent took
+	s.site.Models = nil
+	s.submit("silent") // an agent that does not say its model
+	s.finishTask()
+	s.shows("tests (kiro) · in a sandbox")
+
+	s.submit("/worker")
+	s.shows("❯ 2. tests", "kiro · small, chosen now, Writes tests")
+	s.do(tea.KeyEscape)
+	// The same agent without the file has no model or instructions.
+	s.submit("/worker kiro")
+	s.submit("go")
+	s.finishTask()
+	if got.Worker != "kiro" || got.Model != "" || got.Instructions != "" {
+		t.Errorf("request = %+v", got)
+	}
+	s.submit("/worker docs")
+	s.shows("docs (claude) does the next task", "claude does not seem to be signed in", "● docs (claude) (not signed in: /login)")
+	s.submit("/worker wrong")
+	s.shows("wrong is not available")
+
+	// Without a sandbox, only installed agents count, and claude is not.
+	s.request.NoSandbox = true
+	s.submit("/worker")
+	s.shows("1. tests", "2. kiro", "3. opencode")
 }
 
 func TestLayout(t *testing.T) {

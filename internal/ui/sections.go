@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/roster"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/worker"
@@ -467,50 +468,72 @@ func (m *model) workers() (ready, others []string) {
 func (m *model) preferSignedIn() {
 	ready, _ := m.workers()
 	if !m.chosen && !m.running && len(ready) > 0 && !slices.Contains(ready, m.request.Worker) {
-		m.use(ready[0])
+		m.use(agent(ready[0]))
 	}
 }
 
-func (m *model) choose(name string) {
-	m.use(name)
+func (m *model) choose(w roster.Worker) {
+	m.use(w)
 	m.chosen, m.mode = true, m.request.Mode
-	m.say(green.Render("✓ ") + name + " does the next task.")
+	m.say(green.Render("✓ ") + m.who() + " does the next task.")
+	if _, others := m.workers(); slices.Contains(others, w.Agent) && m.siteKnown && m.siteErr == nil {
+		m.say(yellow.Render("! ") + w.Agent + " does not seem to be signed in. Type " + bold.Render("/login") + ".")
+	}
 }
 
+// chooseWorker lists the worker files and then the agents, or takes the one
+// with the name.
 func (m *model) chooseWorker(name string) tea.Cmd {
+	list, fileErr := roster.Load(m.opts.Workers)
+	files := slices.DeleteFunc(list, func(w roster.Worker) bool { return w.Name == w.Agent })
 	ready, others := m.workers()
-	switch {
-	case slices.Contains(ready, name):
-		m.choose(name)
-		return nil
-	case slices.Contains(others, name):
-		m.choose(name)
-		if m.siteKnown && m.siteErr == nil {
-			m.say(yellow.Render("! ") + name + " does not seem to be signed in. Type " + bold.Render("/login") + ".")
+	if name != "" {
+		if i := slices.IndexFunc(files, func(w roster.Worker) bool { return w.Name == name }); i >= 0 &&
+			(slices.Contains(ready, files[i].Agent) || slices.Contains(others, files[i].Agent)) {
+			m.choose(files[i])
+		} else if slices.Contains(ready, name) || slices.Contains(others, name) {
+			m.choose(agent(name))
+		} else {
+			m.say(worker.Clean(name) + " is not available. Type /worker to see who is.")
+			if fileErr != nil {
+				m.say(yellow.Render("! ") + worker.Clean(fileErr.Error()))
+			}
 		}
-		return nil
-	case name != "":
-		m.say(worker.Clean(name) + " is not available. Type /worker to see who is.")
 		return nil
 	}
 	d := &dialog{title: "Who does the next task?"}
 	d.live = func() (string, []choice) {
 		ready, others := m.workers()
 		var out []choice
-		for _, w := range ready {
-			hint := "signed in"
-			if m.request.NoSandbox {
-				hint = "installed"
+		add := func(w roster.Worker, hints ...string) {
+			if w.Name == m.name {
+				hints = slices.Insert(hints, 1, "chosen now")
 			}
-			if w == m.request.Worker {
-				hint += ", chosen now"
-			}
-			out = append(out, choice{w, w, hint, func() tea.Cmd {
+			out = append(out, choice{w.Name, w.Name, strings.Join(hints, ", "), func() tea.Cmd {
 				m.closeDialog(d)
 				m.choose(w)
 				m.refresh()
 				return nil
 			}})
+		}
+		for _, w := range files {
+			who := w.Agent
+			if w.Model != "" {
+				who += " · " + w.Model
+			}
+			switch {
+			case slices.Contains(ready, w.Agent):
+				add(w, who, w.Description)
+			case slices.Contains(others, w.Agent) && m.siteKnown:
+				add(w, who, "not signed in", w.Description)
+			}
+		}
+		for _, name := range ready {
+			hint := "signed in"
+			if m.request.NoSandbox {
+				hint = "installed"
+			}
+			add(agent(name), hint)
 		}
 		if len(others) > 0 && m.siteKnown {
 			out = append(out, choice{"+", "Sign in to another…", strings.Join(others, ", "), func() tea.Cmd {
@@ -518,16 +541,19 @@ func (m *model) chooseWorker(name string) tea.Cmd {
 				return nil
 			}})
 		}
-		if m.request.NoSandbox {
-			if len(ready) == 0 {
-				return "None of the workers is installed on this computer.", out
-			}
-			return "", out
+		text := ""
+		if !m.request.NoSandbox {
+			text = m.listText(len(ready), "Nobody is signed in yet.")
+		} else if len(ready) == 0 {
+			text = "None of the workers is installed on this computer."
 		}
-		return m.listText(len(ready), "Nobody is signed in yet."), out
+		if fileErr != nil {
+			text = strings.TrimPrefix(text+"\n"+yellow.Render("! ")+worker.Clean(fileErr.Error()), "\n")
+		}
+		return text, out
 	}
 	m.open(d)
-	d.row = max(0, slices.Index(ready, m.request.Worker))
+	d.row = max(0, slices.IndexFunc(d.choices, func(c choice) bool { return c.id == m.name }))
 	return m.load()
 }
 
@@ -540,7 +566,7 @@ func (m *model) signIn(parent *dialog) *dialog {
 		d.choices = append(d.choices, choice{w, w, "", func() tea.Cmd {
 			m.closeDialog(d)
 			m.closeDialog(parent)
-			m.use(w)
+			m.use(agent(w))
 			m.chosen = true
 			return m.login(w, "")
 		}})
@@ -672,10 +698,19 @@ func short(folder string) string {
 	return folder
 }
 
-// use chooses who does the next task. The model and the instructions from a
-// worker file belong to the worker that the user started with.
-func (m *model) use(name string) {
-	if name != m.request.Worker {
-		m.request.Worker, m.request.Model, m.request.Instructions = name, "", ""
+// use sets who does the next task, with the model and instructions of a worker
+// file, or without any for an agent.
+func (m *model) use(w roster.Worker) {
+	m.name, m.using = w.Name, w.Model
+	m.request.Worker, m.request.Model, m.request.Instructions = w.Agent, w.Model, w.Instructions
+}
+
+func agent(name string) roster.Worker { return roster.Worker{Name: name, Agent: name} }
+
+// who names the worker, and its agent if that is something else.
+func (m *model) who() string {
+	if m.name != m.request.Worker {
+		return m.name + " (" + m.request.Worker + ")"
 	}
+	return m.name
 }

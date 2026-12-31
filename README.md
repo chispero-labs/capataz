@@ -55,7 +55,7 @@ Type `/` for a menu of commands. It also finds other words, such as `/exit` or
 |---|---|
 | `/connections` | allow or refuse connections that a sandbox was denied, in this project or in all |
 | `/sandboxes` | all sbx sandboxes, also those you made with crisol or sbx: stop, delete, sign in |
-| `/worker` | choose who does the next task, from the workers that are signed in, or sign in to another |
+| `/worker` | choose who does the next task, from your worker files and the workers that are signed in, or sign in to another |
 | `/mode` | choose when workers ask for permission: `auto`, `ask` or `skip` |
 | `/keys` | list, add or delete the API keys that crisol keeps, several for each provider |
 | `/usage` | what your Claude plan, your API keys and the tasks since you opened chispa have used |
@@ -212,8 +212,8 @@ Follow the style of the existing tests. Run them before you finish.
 - `name` is optional; without it, the file's name counts.
 - Each setting is on one line. What follows them goes before every task.
 
-The lead sees these workers first. You can use them too: `chispa run tests "..."`. The
-full screen does not list them in `/worker` yet.
+The lead sees these workers first. You can use them too, with `chispa run tests "..."` or
+in the full screen with `/worker`. After you change a file, choose the worker again.
 
 chispa reads these files only from your own settings, never from a project, because a
 worker could change them there. For instructions about a project, use `AGENTS.md` or
