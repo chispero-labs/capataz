@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/chispero-labs/chispa/internal/workspace"
 )
 
 // State says how far a task is.
@@ -151,4 +154,26 @@ func (s store) latest(n int) ([]Task, error) {
 		}
 	}
 	return tasks, nil
+}
+
+// Branch returns the branch of a result in the project that contains dir. The
+// name is a task's ID, or the branch itself with or without "chispa/".
+func Branch(dir, name string) (string, error) {
+	if !validID.MatchString(name) {
+		return "chispa/" + strings.TrimPrefix(name, "chispa/"), nil
+	}
+	tasks, err := workspace.Tasks(dir)
+	if err != nil {
+		return "", err
+	}
+	t, err := store{tasks}.load(name)
+	switch {
+	case err != nil:
+		return "", err
+	case t.State == Working:
+		return "", fmt.Errorf("%s is still working on task %s", t.Worker, name)
+	case t.Branch == "":
+		return "", fmt.Errorf("task %s has no branch, because nothing changed or nothing was saved", name)
+	}
+	return t.Branch, nil
 }

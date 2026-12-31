@@ -140,7 +140,7 @@ func show(r task.Request, name string, workers []string, version string, stdout 
 }
 
 func printResult(out io.Writer, r task.Result) {
-	fmt.Fprintf(out, "%s\n\nBranch: %s\nReview: git diff HEAD...%[2]s\n", r.Summary, r.Branch)
+	fmt.Fprintf(out, "%s\n\nBranch: %s\nReview: git diff HEAD...%[2]s\nUse:    chispa apply %[2]s\n", r.Summary, r.Branch)
 }
 
 func interactive(stdout io.Writer) bool {

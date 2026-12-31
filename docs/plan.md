@@ -72,7 +72,8 @@ Built, and tested with fake workers. The real trial is still to do.
 - Check commands for each project, set in your own configuration.
 - `result` includes the diff and the outcome of the checks.
 - The lead can send a task back to the same worker session with corrections.
-- `chispa apply <task>` and `chispa discard <task>`.
+- [x] `chispa apply <task>` and `chispa discard <task>`. Built early, because they need
+  only Git.
 
 Needs from crisol: a way to run a command in an existing sandbox.
 
@@ -130,6 +131,9 @@ notarized, and at least two people other than the author use it.
   model. Instructions about a project belong in its `AGENTS.md`, not in chispa.
 - **A model that the agent does not offer stops the task**, because another one could
   cost more.
+- **`chispa apply` is a merge without the commit.** You see the changes before they are in
+  your history, and Git can undo them. Copying only the changes would conflict later,
+  because the branch of a follow-up task contains the earlier one.
 - **Unsaved work is rescued** before a folder is refilled: as a branch, or moved
   aside if that fails.
 - **chispa calls sbx directly** to list and stop sandboxes and to answer blocked

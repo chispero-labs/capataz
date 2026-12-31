@@ -122,7 +122,25 @@ chispa run --mode ask claude "Add a --json option to the list command"
 The worker gets a clone of your last commit in a crisol sandbox, where it can do
 anything without asking. When it ends, chispa saves its files as one commit on a
 new branch, such as `chispa/add-a-json-option-3f9a1c`. Your own files and
-current branch do not change. Review the branch before you run its code.
+current branch do not change. Review the branch before you run its code. Then use it,
+or delete it:
+
+```sh
+chispa apply chispa/add-a-json-option-3f9a1c
+chispa discard chispa/add-a-json-option-3f9a1c
+```
+
+- `apply` merges the branch into your files and stops before the commit, so that you can
+  look again. Finish with `git commit`, or undo it with `git merge --abort`. If you have
+  uncommitted changes, or something conflicts, your files stay as they are.
+- `apply` runs no Git hooks, but `git commit` does. If your project keeps its hooks in its
+  own files, as with Husky, check whether the worker changed them.
+- A result that continues an earlier one contains both.
+- `discard` shows the command that brings the branch back, which works until Git cleans up.
+- Both also take the ID of a task that a lead started. `git branch --list 'chispa/*'`
+  lists the results.
+
+Good to know:
 
 - Uncommitted changes, submodules and Git LFS files are not copied. Files that
   Git ignores are not brought back; chispa names them.
