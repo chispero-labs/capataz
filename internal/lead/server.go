@@ -1,6 +1,7 @@
 package lead
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/roster"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/worker"
@@ -26,7 +28,7 @@ const (
 
 const instructions = `chispa gives tasks to other coding agents, the workers. Each works in a sandbox, on its own copy of this project, and its changes become a new Git branch. The user's files and current branch do not change.
 
-1. list_workers shows who can work.
+1. list_workers shows who can work. Those with a description are the user's own choices for a kind of task: prefer them when they fit.
 2. delegate starts a task and returns its task_id at once. Workers start from the last commit and see neither uncommitted changes nor this conversation, so describe the task completely: the goal, the files that matter, and how to check the work. One task runs at a time.
 3. result waits for the end. While the state is "working", call it again; you can do other work meanwhile.
 4. Review the branch with the command in "review" before you use it. Do not merge it or run its code unless the user wants that.
@@ -37,9 +39,11 @@ If a worker is not signed in, or a connection is blocked, tell the user: only th
 type (
 	none       struct{}
 	workerInfo struct {
-		Name     string `json:"name"`
-		SignedIn *bool  `json:"signed_in,omitempty" jsonschema:"whether chispa knows a login or API key for it; absent if that could not be checked"`
-		Model    string `json:"model,omitempty" jsonschema:"the model it used last in this project"`
+		Name        string `json:"name"`
+		Description string `json:"description,omitempty" jsonschema:"what the user wants this worker for"`
+		Agent       string `json:"agent" jsonschema:"what runs it"`
+		SignedIn    *bool  `json:"signed_in,omitempty" jsonschema:"whether chispa knows a login or API key for it; absent if that could not be checked"`
+		Model       string `json:"model,omitempty" jsonschema:"the model that the user chose for it, or else the one it used last in this project"`
 	}
 	workersOutput struct {
 		Workers []workerInfo `json:"workers"`
@@ -126,14 +130,15 @@ func (c *crew) workers() (workersOutput, error) {
 	if err != nil {
 		return workersOutput{}, err
 	}
+	list, fileErr := roster.Load(names)
 	out := workersOutput{Workers: []workerInfo{}}
 	state, err := site.Site{Workers: names, Dir: c.dir}.Load()
-	if err != nil {
-		out.Problem = err.Error()
+	if problems := errors.Join(err, fileErr); problems != nil {
+		out.Problem = problems.Error()
 	}
-	for _, n := range names {
-		w := workerInfo{Name: n, Model: state.Models[n]}
-		if yes := slices.Contains(state.SignedIn, n); yes || err == nil {
+	for _, n := range list {
+		w := workerInfo{Name: n.Name, Description: n.Description, Agent: n.Agent, Model: cmp.Or(n.Model, state.Models[n.Agent])}
+		if yes := slices.Contains(state.SignedIn, n.Agent); yes || err == nil {
 			w.SignedIn = &yes
 		}
 		out.Workers = append(out.Workers, w)
@@ -142,7 +147,7 @@ func (c *crew) workers() (workersOutput, error) {
 }
 
 func (c *crew) delegate(in delegateInput) (Task, error) {
-	r := task.Request{Dir: c.dir, Worker: in.Worker, Task: strings.TrimSpace(in.Task), Timeout: defaultTimeout}
+	r := task.Request{Dir: c.dir, Task: strings.TrimSpace(in.Task), Timeout: defaultTimeout}
 	if in.Minutes != 0 {
 		r.Timeout = time.Duration(in.Minutes) * time.Minute
 	}
@@ -156,10 +161,12 @@ func (c *crew) delegate(in delegateInput) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if !slices.Contains(names, in.Worker) {
-		return Task{}, fmt.Errorf("unknown worker %q; choose from %s", in.Worker, strings.Join(names, ", "))
+	who, err := roster.Find(names, in.Worker)
+	if err != nil {
+		return Task{}, err
 	}
-	return c.start(r, in.Continue)
+	r.Worker, r.Model, r.Instructions = who.Agent, who.Model, who.Instructions
+	return c.start(who.Name, r, in.Continue)
 }
 
 func (c *crew) status(id string) ([]Task, error) {
@@ -176,15 +183,15 @@ func (c *crew) status(id string) ([]Task, error) {
 		return nil, err
 	}
 	if t.State == Working {
-		t.Blocked = blocked(c.dir, t.Worker)
+		t.Blocked = blocked(c.dir, t.Agent)
 	}
 	return []Task{t}, nil
 }
 
 // blocked lists the connections that a worker may be waiting for. They only
 // help to explain a delay, so a failure to list them does not matter.
-func blocked(dir, name string) []string {
-	state, _ := site.Site{Workers: []string{name}, Dir: dir}.Load()
+func blocked(dir, agent string) []string {
+	state, _ := site.Site{Workers: []string{agent}, Dir: dir}.Load()
 	var list []string
 	for _, a := range state.Approvals {
 		if a.Here && a.Quiet == site.Ask && strings.HasPrefix(a.Sandbox, "crisol-") {

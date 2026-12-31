@@ -65,7 +65,7 @@ func (c *crew) store() (store, error) {
 }
 
 // start begins a task and returns without waiting for it.
-func (c *crew) start(r task.Request, continues string) (Task, error) {
+func (c *crew) start(name string, r task.Request, continues string) (Task, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -89,7 +89,7 @@ func (c *crew) start(r task.Request, continues string) (Task, error) {
 		}
 		r.Previous = &task.Result{Task: p.Task, Branch: p.Branch}
 	}
-	j := &job{done: make(chan struct{}), task: Task{Worker: r.Worker, Task: r.Task, Continues: continues, State: Working, Started: time.Now().Round(time.Second)}}
+	j := &job{done: make(chan struct{}), task: Task{Worker: name, Agent: r.Worker, Task: r.Task, Continues: continues, State: Working, Started: time.Now().Round(time.Second)}}
 	lock, err := s.create(&j.task)
 	if err != nil {
 		return Task{}, err
@@ -135,6 +135,8 @@ func (j *job) recorder() func(event any) {
 			j.task.Activity = string(e)
 		case worker.Notice:
 			j.task.Notices = append(j.task.Notices, string(e))
+		case worker.Model:
+			j.task.Model = string(e)
 		case worker.Spend:
 			j.task.Cost = e.String()
 		case worker.Text:

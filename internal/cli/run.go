@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/roster"
 	"github.com/chispero-labs/chispa/internal/site"
 	"github.com/chispero-labs/chispa/internal/task"
 	"github.com/chispero-labs/chispa/internal/ui"
@@ -57,11 +58,13 @@ func runTask(args []string, version string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(names, r.Worker) {
-		return usageError(fmt.Sprintf("unknown worker %q; choose from %s", r.Worker, strings.Join(names, ", ")))
+	who, err := roster.Find(names, r.Worker)
+	if err != nil {
+		return usageError(err.Error())
 	}
+	r.Worker, r.Model, r.Instructions = who.Agent, who.Model, who.Instructions
 	if full {
-		return show(r, names, version, stdout)
+		return show(r, who.Name, names, version, stdout)
 	}
 
 	if r.NoSandbox {
@@ -110,7 +113,7 @@ func open(noSandbox bool, version string, stdout io.Writer) error {
 	if len(names) == 0 {
 		return errors.New("crisol has no agents")
 	}
-	return show(task.Request{Dir: ".", Timeout: defaultTimeout, NoSandbox: noSandbox}, names, version, stdout)
+	return show(task.Request{Dir: ".", Timeout: defaultTimeout, NoSandbox: noSandbox}, "", names, version, stdout)
 }
 
 // workers lists the agents that can work. Without a sandbox, crisol does not
@@ -122,12 +125,12 @@ func workers(noSandbox bool) ([]string, error) {
 	return crisol.Agents()
 }
 
-func show(r task.Request, workers []string, version string, stdout io.Writer) error {
+func show(r task.Request, name string, workers []string, version string, stdout io.Writer) error {
 	dir, err := filepath.Abs(r.Dir)
 	if err != nil {
 		return err
 	}
-	outcome, err := ui.Show(ui.Options{Version: version, Dir: dir, Project: filepath.Base(dir), Workers: workers, Request: r, Run: task.Run,
+	outcome, err := ui.Show(ui.Options{Version: version, Dir: dir, Project: filepath.Base(dir), Workers: workers, Request: r, Name: name, Run: task.Run,
 		Site: site.Site{Workers: workers, Dir: dir}, Installed: task.Installed})
 	// The screen is gone, so repeat what the user needs afterwards.
 	for _, result := range outcome.Results {

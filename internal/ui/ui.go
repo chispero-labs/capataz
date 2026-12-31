@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type Options struct {
 	Project string // name, for the title
 	Workers []string
 	Request task.Request // Task may be empty, to ask for it
+	Name    string       // of the worker file that the request comes from, if any
 	// Run does a task. It is task.Run, except in tests.
 	Run  func(context.Context, task.Request, func(event any)) (*task.Result, error)
 	Site Controller
@@ -92,6 +94,9 @@ type model struct {
 	busy   int                     // commands that are still running, besides the task
 	asking bool                    // for the usage
 	chosen bool                    // the user picked the worker
+	name   string                  // of the worker; its agent, or its worker file
+	using  string                  // the model of a worker file, or what the agent took instead
+	told   bool                    // the agent said its model in this task
 	folder string                  // where the worker works
 	frame  int                     // counts time for the animation
 	since  int                     // the frame in which the mood changed
@@ -137,6 +142,7 @@ func newModel(o Options) *model {
 	} else {
 		m.request.Worker = o.Workers[0]
 	}
+	m.name, m.using = cmp.Or(o.Name, m.request.Worker), m.request.Model
 	m.input.ShowLineNumbers = false
 	m.input.Prompt = "› "
 	m.input.Placeholder = placeholder
@@ -313,7 +319,7 @@ func (m *model) start(text string) tea.Cmd {
 	m.request.Task = text
 	m.running, m.started, m.steps, m.phase, m.detail = true, time.Now(), 0, "Starting", ""
 	m.tools, m.plan, m.text = map[string]*item{}, nil, nil
-	m.outcome.Err = nil
+	m.outcome.Err, m.told = nil, false
 	m.mode, m.cost = m.request.Mode, worker.Spend{}
 	m.feel(working)
 	m.add(func(width int, _ bool) string {
@@ -373,6 +379,9 @@ func (m *model) event(event any) {
 		m.detail = string(e)
 		return
 	case worker.Model:
+		if m.request.Model != "" {
+			m.using, m.told = string(e), true
+		}
 		if m.request.NoSandbox {
 			return
 		}
@@ -399,6 +408,9 @@ func (m *model) event(event any) {
 	}
 	if m.phase != "Stopping" {
 		m.phase, m.detail = "", "" // the worker is at work
+	}
+	if !m.told {
+		m.using = "" // it did not let chispa choose, so do not claim that it did
 	}
 	switch e := event.(type) {
 	case worker.Text:
@@ -593,8 +605,11 @@ func (m *model) top() string {
 	if version != "" && version[0] >= '0' && version[0] <= '9' {
 		version = "v" + version
 	}
-	who := m.request.Worker
-	if model := m.site.Models[who]; model != "" && !m.request.NoSandbox {
+	who, model := m.who(), m.using
+	if model == "" && !m.request.NoSandbox {
+		model = m.site.Models[m.request.Worker]
+	}
+	if model != "" {
 		who += " · " + model
 	}
 	if m.request.NoSandbox {
@@ -630,7 +645,7 @@ func (m *model) activity() string {
 	}
 	phase, detail := m.phase, m.detail
 	if phase == "" {
-		phase, detail = m.request.Worker+" is working", m.countSteps()
+		phase, detail = m.name+" is working", m.countSteps()
 	}
 	line := time.Since(m.started).Round(time.Second).String()
 	if detail != "" {
@@ -642,7 +657,7 @@ func (m *model) activity() string {
 
 // status says, below the input, who works and on what.
 func (m *model) status() string {
-	left := " " + cyan.Bold(true).Render("● "+m.request.Worker)
+	left := " " + cyan.Bold(true).Render("● "+m.who())
 	if m.request.NoSandbox {
 		left = " " + red.Bold(true).Render("NO SANDBOX") + " " + left
 	}

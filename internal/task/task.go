@@ -32,6 +32,10 @@ type Request struct {
 	// Mode is when the worker asks for permission. Empty keeps what crisol's
 	// configuration says.
 	Mode worker.Mode
+	// Model is what the worker should think with. Empty leaves it to the worker.
+	Model string
+	// Instructions go before the task, and are not part of its name.
+	Instructions string
 	// Ask answers requests for permission in the mode worker.Ask; nil refuses
 	// them.
 	Ask func(context.Context, worker.Question) string
@@ -90,6 +94,10 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 		emit(Notice("The worker starts from your last commit, without your uncommitted changes."))
 	}
 
+	if r.Instructions != "" {
+		prompt = fmt.Sprintf("Instructions for all your work here:\n\n%s\n\nYour task:\n\n%s", r.Instructions, prompt)
+	}
+
 	emit(Phase("Preparing a copy of the project"))
 	// Processes from the last task may still be running in the sandbox.
 	if err := stop(w.Folder); err != nil {
@@ -118,7 +126,7 @@ func Run(ctx context.Context, r Request, emit func(event any)) (*Result, error) 
 		}
 		return r.Ask(ctx, q)
 	}
-	workErr := worker.Run(ctx, cmd, w.Folder, prompt, mode, func(event any) {
+	workErr := worker.Run(ctx, cmd, worker.Job{Folder: w.Folder, Task: prompt, Model: r.Model, Mode: mode}, func(event any) {
 		if line, ok := event.(worker.Log); ok {
 			fmt.Fprintln(log, line)
 			last = append(last[max(0, len(last)-9):], string(line))

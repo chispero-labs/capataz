@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/chispero-labs/chispa/internal/crisol"
+	"github.com/chispero-labs/chispa/internal/roster"
 	"github.com/chispero-labs/chispa/internal/worker"
 )
 
@@ -21,9 +22,9 @@ Usage:
   chispa usage [claude|provider]
                     show what your Claude plan and API keys have used
   chispa mcp        let another agent lead: serve MCP on stdin and stdout
-  chispa setup claude [--yes]
-                    add chispa to Claude Code, so that it can lead
-  chispa workers   list the agents that can work for you
+  chispa setup claude|opencode [--yes]
+                    add chispa to Claude Code or OpenCode, so that it can lead
+  chispa workers   list who can work for you: agents, and your worker files
   chispa doctor    check that everything is ready
   chispa version   print the version
   chispa help      show this help
@@ -112,8 +113,16 @@ func listWorkers(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, n := range names {
-		fmt.Fprintln(out, n)
+	list, err := roster.Load(names)
+	for _, w := range list {
+		switch {
+		case w.Name == w.Agent:
+			fmt.Fprintln(out, w.Name)
+		case w.Model != "":
+			fmt.Fprintf(out, "%s (%s, %s): %s\n", w.Name, w.Agent, w.Model, w.Description)
+		default:
+			fmt.Fprintf(out, "%s (%s): %s\n", w.Name, w.Agent, w.Description)
+		}
 	}
-	return nil
+	return err
 }

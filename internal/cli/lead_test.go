@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,30 @@ func TestLeadDelegates(t *testing.T) {
 		t.Fatalf("tasks = %+v", list.Tasks)
 	}
 	same(t, "branch", result(t, other, first.ID).Branch, first.Branch)
+}
+
+func TestLeadUsesWorkerFiles(t *testing.T) {
+	_, fake := setup(t)
+	hire("tests", "---\ndescription: Writes tests\nworker: claude\nmodel: a\n---\nBe brief.\n")
+	hire("broken", "nothing")
+	s, _ := connect(t)
+	var out struct {
+		Workers []struct{ Name, Description, Agent, Model string }
+		Problem string
+	}
+	if msg := call(t, s, "list_workers", nil, &out); msg != "" {
+		t.Fatal(msg)
+	}
+	same(t, "workers", fmt.Sprint(out.Workers), "[{tests Writes tests claude a} {claude  claude } {kiro  kiro }]")
+	check(t, "problem", out.Problem, "broken.md: the first line must be ---")
+
+	r := result(t, s, delegate(t, s, map[string]any{"worker": "tests", "task": "write"}).ID)
+	if r.State != lead.Done || r.Worker != "tests" || r.Agent != "claude" || r.Model != "Small" || r.Task != "write" {
+		t.Errorf("result = %+v", r)
+	}
+	prompt, err := os.ReadFile(filepath.Join(fake, "prompt"))
+	must(err)
+	check(t, "prompt", string(prompt), "Be brief.")
 }
 
 func TestLeadMistakes(t *testing.T) {
@@ -235,4 +260,32 @@ func TestSetupClaude(t *testing.T) {
 	if code != 2 {
 		t.Errorf("exit code = %d", code)
 	}
+}
+
+func TestSetupOpenCode(t *testing.T) {
+	_, fake := setup(t)
+	calls := filepath.Join(fake, "calls")
+	install := func(version string) {
+		must(os.WriteFile(filepath.Join(os.Getenv("PATH"), "opencode"), []byte("#!/bin/sh\n"+
+			"[ \"$1\" = --version ] && echo '"+version+"' && exit\necho \"$*\" >> '"+calls+"'\necho Added\n"), 0o755))
+	}
+	install("1.18.3")
+	code, _, stderr := chispa("setup", "opencode", "--yes")
+	if code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	check(t, "stderr", stderr, "this needs OpenCode 2, and you have 1.18.3")
+	if _, err := os.Stat(calls); err == nil {
+		t.Error("changed the settings of an old version")
+	}
+
+	install("opencode v2.7.0")
+	code, stdout, stderr := chispa("setup", "opencode", "--yes")
+	if code != 0 {
+		t.Errorf("exit code = %d: %s", code, stderr)
+	}
+	check(t, "stdout", stdout, "It replaces a server named chispa")
+	got, err := os.ReadFile(calls)
+	must(err)
+	same(t, "call", strings.TrimSpace(string(got)), "mcp add --global chispa -- "+filepath.Join(os.Getenv("PATH"), "chispa")+" mcp")
 }

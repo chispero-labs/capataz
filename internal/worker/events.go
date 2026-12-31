@@ -55,37 +55,6 @@ type Step struct {
 	Active, Done bool
 }
 
-// model describes the model that a new session starts with, if the agent says.
-func model(options []acp.SessionConfigOption) Model {
-	current := func(id string) string {
-		for _, o := range options {
-			if o.Select == nil || string(o.Select.Id) != id {
-				continue
-			}
-			var values []acp.SessionConfigSelectOption
-			if l := o.Select.Options.Ungrouped; l != nil {
-				values = *l
-			}
-			if l := o.Select.Options.Grouped; l != nil {
-				for _, g := range *l {
-					values = append(values, g.Options...)
-				}
-			}
-			for _, v := range values {
-				if v.Value == o.Select.CurrentValue {
-					return oneLine(v.Name)
-				}
-			}
-		}
-		return ""
-	}
-	name, effort := current("model"), current("effort")
-	if name != "" && effort != "" {
-		name += ", " + strings.ToLower(effort) + " effort"
-	}
-	return Model(name)
-}
-
 // merge applies an update to t. ACP sends only the fields that changed.
 func (t *Tool) merge(u *acp.SessionToolCallUpdate, folder string) {
 	if v, ok := u.Title.Value(); ok {
