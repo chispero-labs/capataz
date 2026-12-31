@@ -19,6 +19,10 @@ Usage:
                     open the full screen in this project
   chispa run [--plain] [--no-sandbox] [--mode auto|ask|skip] [--timeout 30m] <worker> "<task>"
                     give a worker a task; the result is a new branch
+  chispa apply <task>
+                    bring a result into your files, without committing it
+  chispa discard <task>
+                    delete a result's branch; <task> is the branch or a task ID
   chispa usage [claude|provider]
                     show what your Claude plan and API keys have used
   chispa mcp        let another agent lead: serve MCP on stdin and stdout
@@ -64,6 +68,14 @@ func Run(args []string, version string, stdout, stderr io.Writer) int {
 		}
 	case "run":
 		return report(runTask(args[1:], version, stdout, stderr), stderr)
+	case "apply", "discard":
+		if len(args) != 2 || args[1] == "" || args[1][0] == '-' {
+			return report(usageError(fmt.Sprintf("usage: chispa %s <branch or task ID>", args[0])), stderr)
+		}
+		if args[0] == "apply" {
+			return report(apply(args[1], stdout), stderr)
+		}
+		return report(discard(args[1], stdout), stderr)
 	case "setup":
 		return report(setupLead(args[1:], os.Stdin, stdout), stderr)
 	case "mcp":
